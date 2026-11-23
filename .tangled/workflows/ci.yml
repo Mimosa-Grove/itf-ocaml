@@ -1,0 +1,49 @@
+# .tangled/workflows/ci.yml - the repository gate on Tangled.
+# The microVM installs the pinned OCaml switch, dune, the linter, Quint and the
+# JVM that runs Apalache, then runs the build, the test suite and the
+# specification gate.
+when:
+  - event: ["push", "pull_request", "manual"]
+    branch: ["main"]
+
+engine: microvm
+image: nixos
+
+dependencies:
+  - opam
+  - nodejs_20
+  - jdk21
+  - z3
+  - git
+  - curl
+  - cacert
+  - gnumake
+  - gcc
+  - m4
+  - pkg-config
+  - unzip
+  - bubblewrap
+
+steps:
+  - name: "Install the toolchain"
+    command: |
+      set -eu
+      npm install -g @informalsystems/quint@0.33.1
+      test "$(quint --version)" = "0.33.1"
+      opam init --disable-sandboxing --bare --no-setup --yes
+      opam switch create 5.3.0 --yes
+      eval "$(opam env --switch=5.3.0 --set-switch)"
+      opam pin add --yes quint-audit \
+        'git+https://github.com/Mimosa-Grove/quint-audit.git#c676e36'
+      opam install --yes dune.3.17.2 quint-audit
+      test "$(dune --version)" = "3.17.2"
+      test "$(ocamlopt -version)" = "5.3.0"
+
+  - name: "Build, test and specification gate"
+    command: |
+      set -eu
+      eval "$(opam env --switch=5.3.0 --set-switch)"
+      dune build
+      ./run_tests.sh
+      dune build @install
+      ./scripts/spec-gate.sh

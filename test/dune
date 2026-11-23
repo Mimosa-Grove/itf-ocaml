@@ -1,0 +1,21 @@
+(test
+ (name test_json)
+ (libraries itf))
+
+(test
+ (name test_value)
+ (libraries itf))
+
+(test
+ (name test_reader)
+ (libraries itf))
+
+(test
+ (name test_budget)
+ (libraries itf))
+
+(test
+ (name test_writer)
+ (libraries itf)
+ (deps
+  (glob_files fixtures/*.json)))

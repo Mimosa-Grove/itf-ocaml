@@ -1,0 +1,4 @@
+(library
+ (name itf)
+ (public_name itf-ocaml.itf)
+ (modules value reader writer json json_ast utf8))

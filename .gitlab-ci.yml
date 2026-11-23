@@ -1,0 +1,55 @@
+# .gitlab-ci.yml - the repository gate.
+# One before_script installs the pinned toolchain: the OCaml switch, dune, the
+# linter, Quint and the JVM that runs Apalache. The gate job runs the build,
+# the test suite and the specification gate. The OCaml switch is cached.
+stages:
+  - gate
+
+variables:
+  QUINT_VERSION: "0.33.1"
+  OCAML_VERSION: "5.3.0"
+  DUNE_VERSION: "3.17.2"
+  QUINT_AUDIT_PIN: "git+https://github.com/Mimosa-Grove/quint-audit.git#c676e36"
+  OPAMROOT: "$CI_PROJECT_DIR/.ci-deps/opam"
+
+cache:
+  key: opam-$OCAML_VERSION-$DUNE_VERSION
+  paths:
+    - .ci-deps/opam
+
+default:
+  image: node:20-bookworm
+  timeout: 90m
+  before_script:
+    # The runner clones as root; git otherwise refuses the checkout when the
+    # job user differs from the clone user.
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends ca-certificates curl git jq
+      build-essential diffutils opam m4 pkg-config rsync unzip bubblewrap gpg
+    # Apalache is a JVM application compiled for Java 21, and Debian bookworm
+    # ships 17, so the JDK comes from the Adoptium repository.
+    - curl -fsSL 'https://packages.adoptium.net/artifactory/api/gpg/key/public' | gpg --dearmor -o /etc/apt/trusted.gpg.d/adoptium.gpg
+    - echo "deb https://packages.adoptium.net/artifactory/deb bookworm main" > /etc/apt/sources.list.d/adoptium.list
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends temurin-21-jre
+    - java -version 2>&1 | grep -q 'version "21\.'
+    - npm install -g "@informalsystems/quint@${QUINT_VERSION}"
+    - test "$(quint --version)" = "$QUINT_VERSION"
+    - |
+      if [ ! -d "$OPAMROOT/$OCAML_VERSION" ]; then
+        opam init --disable-sandboxing --bare --no-setup --yes
+        opam switch create "$OCAML_VERSION" --yes
+      fi
+    - eval "$(opam env --switch="$OCAML_VERSION" --set-switch)"
+    - opam pin add --yes quint-audit "$QUINT_AUDIT_PIN"
+    - opam install --yes "dune.$DUNE_VERSION" quint-audit
+    - test "$(dune --version)" = "$DUNE_VERSION"
+    - test "$(ocamlopt -version)" = "$OCAML_VERSION"
+
+gate:
+  stage: gate
+  script:
+    - ./run_tests.sh
+    - dune build @install
+    - ./scripts/spec-gate.sh
