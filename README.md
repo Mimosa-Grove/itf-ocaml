@@ -52,6 +52,62 @@ A read returns one of three outcomes:
 - `Reader.Stopped visit` carries the node count, the JSON path and the byte
   offset of the node at which a budget callback asked to stop.
 
+## Recording a trace from your program
+
+A trace records what your program did. Your program decides when a step ends
+and which values to record. The library turns those decisions into valid ITF
+bytes.
+
+Three steps cover the whole recording path:
+
+1. After each step, build one `Reader.state`: the variable values as
+   `Value.t`, in the order of the declared variable names.
+2. Collect the states in order.
+3. Build the trace with `Reader.make_trace` and write it with
+   `Writer.write_trace`.
+
+A minimal recorder:
+
+```ocaml
+open Itf
+
+(* the variables the Quint spec declares, in declaration order *)
+let vars = [ "last_command" ]
+
+let states = ref []
+
+(* call after each command completes *)
+let record cmd =
+  match Value.string cmd with
+  | Ok v ->
+      let state =
+        { Reader.meta = None
+        ; Reader.index = None
+        ; Reader.values = [ ("last_command", v) ] }
+      in
+      states := !states @ [ state ]
+  | Error e -> prerr_endline (Value.kind_name e.kind)
+
+(* when the program exits *)
+let () =
+  match Reader.make_trace ~vars ~states:!states () with
+  | Ok trace -> (
+      match Writer.write_trace trace with
+      | Ok bytes ->
+          Out_channel.with_open_bin "trace.itf.json"
+            (fun ch -> output_string ch bytes)
+      | Error e -> prerr_endline (Value.kind_name e.kind))
+  | Error r -> prerr_endline (Reader.kind_name r.kind)
+```
+
+The values must mirror the variables the spec declares. A spec that declares a
+variable `tasks` needs a value named `tasks` in every state, spelled the same
+way. The construction functions refuse the forms the reader would refuse, so a
+state that builds is a state that round-trips.
+
+Point `quint-checktrace` at the written file to check the recorded run against
+the spec.
+
 ## Building from source
 
 The package is built with dune and needs OCaml 5.3 or later. The opam file names
