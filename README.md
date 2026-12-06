@@ -90,7 +90,7 @@ bytes.
 
 Three steps cover the whole recording path:
 
-1. After each step, build one `Reader.state` from the variable values as
+1. After each step, build one `Reader.state`: the variable values as
    `Value.t`, in the order of the declared variable names.
 2. Collect the states in order.
 3. Build the trace with `Reader.make_trace` and write it with
