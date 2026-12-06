@@ -48,12 +48,12 @@ default:
     - test "$(ocamlopt -version)" = "$OCAML_VERSION"
     # The corpus binding is part of the suite, so the pinned corpus checkout
     # ships with the job and the binding cannot skip.
-    - git clone --depth 1 --branch v0.2.0 https://github.com/Mimosa-Grove/quint-checktrace.git "$CI_PROJECT_DIR/ci-corpus"
-    - test "$(git -C "$CI_PROJECT_DIR/ci-corpus" rev-parse HEAD)" = "b97f0ed1cc4b96cdf1c001efabd5f3a2df71db58"
+    - git clone --depth 1 --branch v0.2.0 https://github.com/Mimosa-Grove/quint-checktrace.git "$HOME/itf-ci-corpus"
+    - test "$(git -C "$HOME/itf-ci-corpus" rev-parse HEAD)" = "b97f0ed1cc4b96cdf1c001efabd5f3a2df71db58"
 
 gate:
   stage: gate
   script:
-    - ITF_CORPUS_ROOT="$CI_PROJECT_DIR/ci-corpus" ./run_tests.sh
+    - ITF_CORPUS_ROOT="$HOME/itf-ci-corpus" ./run_tests.sh
     - dune build @install
     - ./scripts/spec-gate.sh
