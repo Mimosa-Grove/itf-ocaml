@@ -1,16 +1,22 @@
-// itf-ocaml integer text. The decimal grammar, canonical text, the
-// standalone reader refusal, verbatim shape-member text, and the read/write
-// asymmetry of the read and write rules. Contract: the integer-text rules and
-// the non-canonical write rule. AGPL-3.0-or-later.
+// Family integer text. The decimal grammar, canonical text, the
+// standalone reader refusal, verbatim shape-member text, the wire-form
+// positions and the read/write asymmetry. Contract:
+// the integer-text rules and the no-arithmetic rule.
+// AGPL-3.0-or-later.
 //
 // A text is modelled by the observable features the scanner reads: the sign,
 // the digit count, whether the first digit is a zero, whether the single
-// digit is zero, and whether a non-digit character sits in the run. The
+// digit is zero and whether a non-digit character sits in the run. The
 // grammar is `[-][0-9]+`. Canonical text is an optional minus and a digit run
-// with no leading zero, except the single value 0.
+// with no leading zero, except the single value 0. No integer path uses a
+// JSON number: every position here is decimal text.
 module itfIntegerText {
 
-  type Position = Standalone | ShapeMember
+  // Standalone is a `#bigint` value at an expression position. ShapeMember is
+  // a `#bigint` member inside the `{s,e,c}` shape. WireForm is the `loop`
+  // member or a state `#meta.index`: a bare JSON integer whose lexeme follows
+  // the standalone rules (the integer-text clause and the trace-structure clause).
+  type Position = Standalone | ShapeMember | WireForm
 
   type Text = {
     hasMinus: bool,
@@ -25,26 +31,14 @@ module itfIntegerText {
     | RNone
     | RNonDecimal
     | RNonCanonical
-    | RShapeMalformed
 
-  // The vocabulary admits the anchor's class 10 for integer text at the value
-  // path, so `i_class_free` has a falsifying value: a model that let the
-  // library assign the consumer's class fails it.
+  // The class a library refusal reports. The format-level classes follow the
+  // family allocation: class 10 is the consumer-assigned
+  // class for integer text at the value path. The library reports no class
+  // for any integer-text refusal (the no-class rule), so `classOf` is NoClass on every
+  // input. The type carries both variants so `i_class_free` has a falsifying
+  // value: a model that let the library assign the consumer's class fails it.
   type ClassNo = C10 | NoClass
-
-  type MemberForm = MBigInt | MOther
-
-  // One exact three-key object. `memberNonDecimal` is true when a present
-  // #bigint member text leaves the grammar; the grammar rule runs before the
-  // member-form check.
-  type Shape = {
-    keys: int,
-    sForm: MemberForm,
-    eForm: MemberForm,
-    cForm: MemberForm,
-    cAllBigInts: bool,
-    memberNonDecimal: bool,
-  }
 
   pure def txt(
     minus: bool,
@@ -62,7 +56,7 @@ module itfIntegerText {
     junk: junk,
   }
 
-  // ADR-015's grammar: an optional minus and a digit run.
+  // the ITF format's grammar: an optional minus and a digit run.
   pure def grammar(t: Text): bool =
     and {
       not(t.hasPlus),
@@ -70,7 +64,7 @@ module itfIntegerText {
       t.digits > 0,
     }
 
-  // Canonical text: grammar, no leading zero except the single digit 0, and
+  // Canonical text: grammar, no leading zero except the single digit 0 and
   // no negative zero.
   pure def canonical(t: Text): bool =
     and {
@@ -79,15 +73,18 @@ module itfIntegerText {
       not(and { t.hasMinus, t.zeroDigit }),
     }
 
+  // The reader accepts canonical text at a standalone position and at a
+  // wire-form position, and checks the grammar only inside `{s,e,c}`
+  // (the integer-text clause and the trace-structure clause).
   pure def readerAccept(t: Text, p: Position): bool =
-    if (p == Standalone) canonical(t) else grammar(t)
+    if (p == ShapeMember) grammar(t) else canonical(t)
 
   pure def readerRefusal(t: Text, p: Position): Refusal =
     if (not(grammar(t))) RNonDecimal
-    else if (p == Standalone and not(canonical(t))) RNonCanonical
+    else if (p != ShapeMember and not(canonical(t))) RNonCanonical
     else RNone
 
-  // The writer refuses non-canonical input in both positions. It never
+  // The writer refuses non-canonical input in every position. It never
   // repairs a value, so an accepted write emits the input text unchanged.
   pure def writerAccept(t: Text, p: Position): bool = canonical(t)
 
@@ -98,75 +95,25 @@ module itfIntegerText {
 
   pure def writerOutput(t: Text, p: Position): Text = t
 
-  // The library reports no class for any integer-text refusal. The anchor
-  // assigns the class by position; boundary.qnt models
-  // the rows: class 10 for text outside the grammar at the member and value
-  // paths, class 12 for grammar-valid non-canonical text at an `int`
-  // position, and class 13 for the same text at the `str` and record
-  // positions.
+  // The writer's emission form per position (the writer clause, the format authority): the
+  // standalone and shape-member integers emit as `#bigint` objects; the
+  // `loop` member and a state `#meta.index` emit as bare JSON integers. The
+  // canonical-text refusal is the same rule in every position (i_writer).
+  // The walked position is the state anchor; the rule lives in
+  // `writerEmission`.
+  type Emission = EBigintObject | EBareInteger
+
+  pure def writerEmission(p: Position): Emission =
+    if (p == WireForm) EBareInteger else EBigintObject
+
+  val i_emission_form = and {
+    implies(state.position == WireForm, writerEmission(state.position) == EBareInteger),
+    implies(state.position != WireForm, writerEmission(state.position) == EBigintObject),
+  }
+
+  // The library reports no class for any integer-text refusal: the
+  // consumer's declared type decides the class (the refusal-model clause, the no-class rule).
   pure def classOf(r: Refusal): ClassNo = NoClass
-
-  // The anchor's class for a text this file refuses outside the grammar, at
-  // the value path and at the member path. The non-canonical
-  // rows need the declared type and are stated in `boundary.qnt`. This table
-  // is what makes the layer split a comparison of two definitions over the
-  // text pool rather than a single constant.
-  pure def anchorClassOf(t: Text): ClassNo =
-    if (readerRefusal(t, Standalone) == RNonDecimal) C10 else NoClass
-
-  pure def shapeRefusal(s: Shape): Refusal =
-    if (s.memberNonDecimal) RNonDecimal
-    else if (s.keys == 3 and (s.sForm != MBigInt or s.eForm != MBigInt or s.cForm != MBigInt or not(s.cAllBigInts)))
-      RShapeMalformed
-    else RNone
-
-  pure def shapeForwarded(s: Shape): bool = s.keys != 3
-
-  pure def shapeStructurallyValid(s: Shape): bool =
-    and {
-      s.keys == 3,
-      s.sForm == MBigInt,
-      s.eForm == MBigInt,
-      s.cForm == MBigInt,
-      s.cAllBigInts,
-      not(s.memberNonDecimal),
-    }
-
-  pure def shapeValid: Shape = {
-    keys: 3,
-    sForm: MBigInt,
-    eForm: MBigInt,
-    cForm: MBigInt,
-    cAllBigInts: true,
-    memberNonDecimal: false,
-  }
-
-  pure def shapeWrongS: Shape = {
-    keys: 3,
-    sForm: MOther,
-    eForm: MBigInt,
-    cForm: MBigInt,
-    cAllBigInts: true,
-    memberNonDecimal: false,
-  }
-
-  pure def shapeMissingKey: Shape = {
-    keys: 2,
-    sForm: MBigInt,
-    eForm: MBigInt,
-    cForm: MOther,
-    cAllBigInts: false,
-    memberNonDecimal: false,
-  }
-
-  pure def shapeNonDecimalMember: Shape = {
-    keys: 3,
-    sForm: MBigInt,
-    eForm: MBigInt,
-    cForm: MBigInt,
-    cAllBigInts: true,
-    memberNonDecimal: true,
-  }
 
   // Canonical spellings.
   pure def tZero: Text = txt(false, false, 1, true, false, false)
@@ -199,46 +146,65 @@ module itfIntegerText {
     tEmpty
   )
 
-  pure def Shapes: Set[Shape] = Set(
-    shapeValid,
-    shapeWrongS,
-    shapeMissingKey,
-    shapeNonDecimalMember
-  )
+  type TextState = { text: Text, position: Position }
 
-  var text: Text
+  pure def textState(t: Text, p: Position): TextState =
+    { text: t, position: p }
+
+  var state: TextState
 
   action init = all {
     nondet t = TextPool.oneOf()
-    text' = t
+    nondet p = Set(Standalone, ShapeMember, WireForm).oneOf()
+    all { state' = textState(t, p) }
   }
 
   action visit = all {
     nondet t = TextPool.oneOf()
-    text' = t
+    nondet p = Set(Standalone, ShapeMember, WireForm).oneOf()
+    all { state' = textState(t, p) }
   }
 
-  action step = any { visit }
+  action step = any { visit, setText(tOne) }
+
+  // The run-step helper assigns every state variable, so the effect of
+  // `then(init, ...)` matches init's update set (the QNT000 rule). The
+  // unvaried variable sits at the standalone position the emission cells do
+  // not read.
+  action setText(t: Text): bool = all {
+    state' = textState(t, Standalone),
+  }
 
   // I-GRAMMAR-CANONICAL: canonical text is inside the grammar.
   val i_grammar_canonical = TextPool.forall(t =>
     implies(canonical(t), grammar(t)))
 
   // I-READER-STANDALONE: the standalone reader accepts exactly canonical
-  // text and refuses every other grammar-valid spelling.
+  // text and refuses every other grammar-valid spelling. `007`, `00` and
+  // `-0` are the named rows (the integer-text rule).
   val i_reader_standalone = TextPool.forall(t =>
     readerAccept(t, Standalone) == canonical(t))
+
+  // I-READER-WIRE-FORM: the `loop` member and a state `#meta.index` follow
+  // the standalone rules: the lexeme must match `[-][0-9]+` and carry
+  // canonical text (the trace-structure clause).
+  val i_reader_wire_form = TextPool.forall(t =>
+    and {
+      readerAccept(t, WireForm) == canonical(t),
+      readerRefusal(t, WireForm) == readerRefusal(t, Standalone),
+    })
 
   // I-READER-MEMBER: the reader checks the grammar only inside {s,e,c},
   // and preserves the member text verbatim.
   val i_reader_member = TextPool.forall(t =>
     readerAccept(t, ShapeMember) == grammar(t))
 
-  // I-WRITER: the writer accepts exactly canonical text in both positions.
+  // I-WRITER: the writer accepts exactly canonical text in every position.
   val i_writer = TextPool.forall(t =>
     and {
       writerAccept(t, Standalone) == canonical(t),
       writerAccept(t, ShapeMember) == canonical(t),
+      writerAccept(t, WireForm) == canonical(t),
     })
 
   // I-WRITER-SUBSET: an accepted write is always an accepted read.
@@ -248,7 +214,9 @@ module itfIntegerText {
       readerAccept(t, ShapeMember)))
 
   // I-ASYMMETRY: an accepted read is not automatically writable. This is
-  // ledger entry 9: an accepted trace with such member text has no write.
+  // ledger entry 5: an accepted trace with non-canonical member text has no
+  // write. The pool supplies the producing texts, so the claim has a
+  // witness.
   val i_asymmetry = TextPool.exists(t =>
     and { readerAccept(t, ShapeMember), not(writerAccept(t, ShapeMember)) })
 
@@ -256,19 +224,19 @@ module itfIntegerText {
   val i_no_rewrite = TextPool.forall(t =>
     implies(writerAccept(t, ShapeMember), writerOutput(t, ShapeMember) == t))
 
-  // I-CLASS-FREE: every integer-text refusal carries no class number, and the
-  // class-free report is observed on the inputs that refuse. The pool supplies
-  // the producing texts, so a model that reports the consumer's class fails on
-  // a text outside the grammar, and a pool that lost its refusing texts fails
-  // too. The last conjunct checks the other side of the layer split: the
-  // anchor's row for the same text is class 10.
+  // I-CLASS-FREE: every integer-text refusal carries no class number, in
+  // every position, on the reader and the writer. The pool supplies the
+  // producing texts, so a pool that lost its refusing texts fails the
+  // reachability half.
   val i_class_free = and {
-    classOf(readerRefusal(text, Standalone)) == NoClass,
+    classOf(readerRefusal(state.text, Standalone)) == NoClass,
     TextPool.forall(t =>
       and {
         classOf(readerRefusal(t, Standalone)) == NoClass,
         classOf(readerRefusal(t, ShapeMember)) == NoClass,
+        classOf(readerRefusal(t, WireForm)) == NoClass,
         classOf(writerRefusal(t, ShapeMember)) == NoClass,
+        classOf(writerRefusal(t, WireForm)) == NoClass,
       }),
     TextPool.exists(t =>
       and {
@@ -280,10 +248,6 @@ module itfIntegerText {
         readerRefusal(t, ShapeMember) != RNone,
         classOf(readerRefusal(t, ShapeMember)) == NoClass,
       }),
-    TextPool.forall(t =>
-      implies(
-        readerRefusal(t, Standalone) == RNonDecimal,
-        anchorClassOf(t) == C10)),
   }
 
   // I-GRAMMAR-SIGN: a plus sign leaves the grammar.
@@ -294,43 +258,37 @@ module itfIntegerText {
   val i_grammar_junk = TextPool.forall(t =>
     implies(t.junk, not(grammar(t))))
 
-  // I-SHAPE-FORWARD: an object that is not the exact three-key shape is a
-  // record and draws no shape refusal.
-  val i_shape_forward = Shapes.forall(s =>
-    implies(shapeForwarded(s), shapeRefusal(s) == RNone))
+  // I-NUMBER-FREE: no integer path uses a JSON number (the integer-text rule and the no-arithmetic rule). The model
+  // has no number type on any text: the text descriptor's fields are all
+  // signs, counts and flags, and the refusal decision reads only those. A
+  // model that added a numeric value field and decided from it would still
+  // satisfy the predicates, so the run cells pin the grammar decisions on
+  // the texts whose doubles would round: `tLong` is 19 digits, past the
+  // 53-bit band, and every decision over it is text-shaped.
+  val i_number_free = TextPool.forall(t =>
+    and {
+      grammar(t) == and { not(t.hasPlus), not(t.junk), t.digits > 0 },
+      canonical(t) == and {
+        grammar(t),
+        not(t.leadingZero),
+        not(and { t.hasMinus, t.zeroDigit }),
+      },
+    })
 
-  // I-SHAPE-STRUCTURE: a present member with the wrong JSON form is the
-  // structural refusal, and it is class-free in the library.
-  val i_shape_structure = Shapes.forall(s =>
-    implies(
-      and { s.keys == 3, not(shapeStructurallyValid(s)), not(s.memberNonDecimal) },
-      and {
-        shapeRefusal(s) == RShapeMalformed,
-        classOf(shapeRefusal(s)) == NoClass,
-      }))
-
-  // I-SHAPE-ORDER: non-decimal member text is the grammar refusal, never
-  // structural malformation.
-  val i_shape_order = Shapes.forall(s =>
-    implies(s.memberNonDecimal, shapeRefusal(s) == RNonDecimal))
-
-  // I-SHAPE-VALID: the structurally valid exact shape is accepted and keeps
-  // its member text (the decision surface has no rewrite step).
-  val i_shape_valid = Shapes.forall(s =>
-    implies(shapeStructurallyValid(s), shapeRefusal(s) == RNone))
-
-  run r_zero = init.then(all { text' = tZero }).expect(readerAccept(text, Standalone))
-  run r_leading_zero_standalone = init.then(all { text' = tLeadingZero }).expect(readerRefusal(text, Standalone) == RNonCanonical)
-  run r_neg_zero_standalone = init.then(all { text' = tNegZero }).expect(readerRefusal(text, Standalone) == RNonCanonical)
-  run r_plus_non_decimal = init.then(all { text' = tPlus }).expect(readerRefusal(text, Standalone) == RNonDecimal)
-  run r_junk_non_decimal = init.then(all { text' = tJunk }).expect(readerRefusal(text, ShapeMember) == RNonDecimal)
-  run r_non_decimal_class_split = init.then(all { text' = tPlus }).expect(and { readerRefusal(text, Standalone) == RNonDecimal, classOf(readerRefusal(text, Standalone)) == NoClass, anchorClassOf(text) == C10 })
-  run r_chunk_leading_member_read = init.then(all { text' = tChunkLeading }).expect(readerAccept(text, ShapeMember))
-  run r_chunk_leading_member_write = init.then(all { text' = tChunkLeading }).expect(writerRefusal(text, ShapeMember) == RNonCanonical)
-  run r_chunk_padded_member_read = init.then(all { text' = tChunkPadded }).expect(readerAccept(text, ShapeMember))
-  run r_neg_zero_member_write = init.then(all { text' = tNegZero }).expect(writerRefusal(text, ShapeMember) == RNonCanonical)
-  run r_shape_valid = init.then(all { text' = tZero }).expect(shapeRefusal(shapeValid) == RNone)
-  run r_shape_wrong_s = init.then(all { text' = tZero }).expect(shapeRefusal(shapeWrongS) == RShapeMalformed)
-  run r_shape_missing_key_forwarded = init.then(all { text' = tZero }).expect(shapeRefusal(shapeMissingKey) == RNone)
-  run r_shape_non_decimal_member = init.then(all { text' = tZero }).expect(shapeRefusal(shapeNonDecimalMember) == RNonDecimal)
+  // Contract runs: each pins one documented cell.
+  run r_zero = init.then(setText(tZero)).expect(readerAccept(state.text, Standalone))
+  run r_leading_zero_standalone = init.then(setText(tLeadingZero)).expect(readerRefusal(state.text, Standalone) == RNonCanonical)
+  run r_neg_zero_standalone = init.then(setText(tNegZero)).expect(readerRefusal(state.text, Standalone) == RNonCanonical)
+  run r_plus_non_decimal = init.then(setText(tPlus)).expect(readerRefusal(state.text, Standalone) == RNonDecimal)
+  run r_junk_non_decimal = init.then(setText(tJunk)).expect(readerRefusal(state.text, ShapeMember) == RNonDecimal)
+  run r_chunk_leading_member_read = init.then(setText(tChunkLeading)).expect(readerAccept(state.text, ShapeMember))
+  run r_chunk_leading_member_write = init.then(setText(tChunkLeading)).expect(writerRefusal(state.text, ShapeMember) == RNonCanonical)
+  run r_chunk_padded_member_read = init.then(setText(tChunkPadded)).expect(readerAccept(state.text, ShapeMember))
+  run r_neg_zero_member_write = init.then(setText(tNegZero)).expect(writerRefusal(state.text, ShapeMember) == RNonCanonical)
+  run r_long_canonical = init.then(setText(tLong)).expect(and { canonical(state.text), readerAccept(state.text, Standalone), writerAccept(state.text, Standalone) })
+  run r_wire_form_non_canonical = init.then(setText(tLeadingZero)).expect(readerRefusal(state.text, WireForm) == RNonCanonical)
+  run r_wire_form_zero = init.then(setText(tZero)).expect(readerAccept(state.text, WireForm))
+  run r_wire_form_neg_zero = init.then(setText(tNegZero)).expect(writerRefusal(state.text, WireForm) == RNonCanonical)
+  run r_wire_form_bare_emission = init.then(setText(tOne)).expect(writerEmission(WireForm) == EBareInteger)
+  run r_standalone_bigint_emission = init.then(setText(tOne)).expect(writerEmission(Standalone) == EBigintObject)
 }

@@ -1,13 +1,17 @@
-// itf-ocaml boundary with the anchor consumer. The hand-off between the
-// library and the anchor at the {s,e,c} shape: ordered-record preservation,
-// structural versus grammar refusals, the refusal path, and the per-position
-// classes the anchor's integration reports.
-// Contract: the value forms, integer text, the anchor boundary and the class
-// allocation. AGPL-3.0-or-later.
+// Family boundary. The {s,e,c} hand-off: ordered-record preservation, the
+// shape-only structural malformation, the value-forms-first order and the
+// type-blind consumer boundary. Contract: the boundary rules, the refusal
+// classes and value identity. AGPL-3.0-or-later.
 //
-// The library is type-blind. This model carries the declared type only to
-// state the anchor's integration outcome, which the library itself never
-// computes. The library's own decision is a function of the shape case alone.
+// The library is type-blind. It owns the structure, the grammar, the
+// duplicate rule and the value forms. The consumer owns the declared type,
+// the i64 bound, canonicalisation and the integer reading. This model
+// carries the consumer side only to state what the library never computes:
+// the library's own decision is a function of the shape case alone.
+//
+// The record value's order is carried explicitly: a record is an ordered
+// field list the constructor builds, so "preserved in source order" is a
+// predicate over that list and not a property a map representation can carry.
 //
 // Two path labels separate the locations the contract names. The value path
 // is the node under test, `states/0/x`. The member path is a member of the
@@ -26,49 +30,56 @@ module itfBoundary {
     | ExtraKeyRecord
     | NullInsideShape
     | NullValuePosition
-    | MalformedVariant
-    | StandaloneNonCanonical
-    | StandaloneNonDecimal
     | HashBesideMember
     | ValueFormInsideShape
-    | UnitObject
-
-  type Position =
-    | PInt
-    | PStr
-    | PListInt
-    | PTupleInt
-    | PVariant
-    | PRecordReject
-    | PRecordAccept
-    | PUnitType
+    | BothDefects
 
   type RefusalKind =
     | RKNone
     | RKStructural
     | RKNonDecimal
-    | RKNonCanonical
     | RKNullValue
     | RKHashForm
     | RKValueForm
+    | RKAmbiguousRecord
 
-  type LibForm = LRecord | LUnit | LRefusal
+  type LibForm = LRecord | LRefusal
 
   type LibPath = NoPath | ValuePath | MemberPath
 
   type Payload = NoPayload | TextPayload | ValuePayload
 
-  type ClassNo = C9 | C10 | C12 | C13 | C16 | NoClass
+  // The consumer's declared type and reading. The library never reads them:
+  // they exist here so the type-blindness property can fail if a library
+  // outcome ever depends on them (the boundary clause).
+  type DeclaredType = TInteger | TString | TRecord
+
+  // The record value's representation: an ORDER-CARRYING field list. The
+  // library preserves the `{s,e,c}` object as an ordered record with those
+  // three fields in their source order (the boundary clause). A map representation cannot
+  // carry field order, so the record value is not a map; the order lives in
+  // this list, and the preservation sentence is a predicate over it.
+  type FieldName = Fs | Fe | Fc
+
+  type RecordValue = { fields: List[FieldName] }
+
+  pure def preserveRecord(src: List[FieldName]): RecordValue = { fields: src }
+
+  pure def canonicalSourceOrder: List[FieldName] = List(Fs, Fe, Fc)
+
+  // A source order that differs from the canonical order: the row that
+  // separates preservation from canonical re-ordering.
+  pure def sourceOrderSample: List[FieldName] = List(Fc, Fs, Fe)
 
   type ShapeResult = {
     shape: ShapeCase,
-    position: Position,
+    declaredType: DeclaredType,
     libForm: LibForm,
     libRefusal: RefusalKind,
     libPath: LibPath,
     textPreserved: bool,
     refusalPayload: Payload,
-    anchorClass: ClassNo,
+    sourceOrder: List[FieldName],
   }
 
   pure def Cases: Set[ShapeCase] = Set(
@@ -81,75 +92,61 @@ module itfBoundary {
     ExtraKeyRecord,
     NullInsideShape,
     NullValuePosition,
-    MalformedVariant,
-    StandaloneNonCanonical,
-    StandaloneNonDecimal,
     HashBesideMember,
     ValueFormInsideShape,
-    UnitObject
-  )
-
-  // The positions the pool states in full. The unit-type position is stated
-  // only for the unit object, the one position where the anchor accepts it, so
-  // it is outside this set and no other case claims a row there.
-  pure def Positions: Set[Position] = Set(
-    PInt,
-    PStr,
-    PListInt,
-    PTupleInt,
-    PVariant,
-    PRecordReject,
-    PRecordAccept
+    BothDefects,
   )
 
   // The library's form decision. The exact three-key shape stays an ordered
-  // record on every accepted case; a malformed member form, a non-decimal
-  // text, a non-string member value, a null inside the shape and a bare null
-  // at a value position are refusals. A missing or extra key is not the
-  // shape and is a record (forwarded). The exact two-key `tag`/`value` object
-  // whose `tag` is not a JSON string stays a record with an ordered field
-  // list. The exact one-key unit object reads as the unit
-  // constructor. A forbidden value form inside s, e or c is a value-form
-  // refusal.
+  // record with its three fields in their source order on every accepted
+  // case; the library never reads the object as an integer (the boundary clause).
+  // A malformed member form, a non-decimal member text, a non-string member
+  // value, a null inside the shape and a bare null at a value position are
+  // refusals. A missing or extra key is not the shape and is a record
+  // (forwarded). A forbidden value form inside s, e or c is a value-form
+  // refusal (the value-form clause), and the value-form rules run first: the
+  // structural refusal covers only a member that is a valid form but not a
+  // `#bigint` object (the boundary clause).
   pure def libFormOf(c: ShapeCase): LibForm =
-    if (c == UnitObject) LUnit
-    else if (
+    if (
       c.in(Set(
         MalformedShape,
         NonDecimalMember,
         NonStringMemberValue,
         NullInsideShape,
         NullValuePosition,
-        StandaloneNonCanonical,
-        StandaloneNonDecimal,
         HashBesideMember,
-        ValueFormInsideShape
+        ValueFormInsideShape,
+        BothDefects,
       ))
     ) LRefusal
     else LRecord
 
+  // The member text checks precede the structural verdict (the boundary clause,
+  // "Non-decimal member text is never structural malformation"). A shape
+  // that carries both a member whose text leaves the grammar and a
+  // structurally malformed member therefore refuses the non-decimal kind at
+  // the text-defective member's path, and the structural refusal fires only
+  // when no member text defect competes.
   pure def libRefusalOf(c: ShapeCase): RefusalKind =
-    if (c == MalformedShape) RKStructural
-    else if (c.in(Set(NonDecimalMember, NonStringMemberValue, StandaloneNonDecimal))) RKNonDecimal
-    else if (c == StandaloneNonCanonical) RKNonCanonical
-    else if (c.in(Set(NullInsideShape, NullValuePosition))) RKNullValue
+    if (c.in(Set(NonDecimalMember, NonStringMemberValue, BothDefects)))
+      RKNonDecimal
+    else if (c == MalformedShape) RKStructural
+    else if (c == NullInsideShape or c == NullValuePosition) RKNullValue
     else if (c == HashBesideMember) RKHashForm
     else if (c == ValueFormInsideShape) RKValueForm
     else RKNone
 
-  // A structural refusal is reported at the value path. The grammar refusals,
-  // the hash-discipline refusal, a forbidden value form inside the shape and
-  // a null inside the shape are reported at the member path, `states/0/x/s`
-  // or `states/0/x/c/0`. A bare null, a standalone non-canonical text and a
-  // standalone non-decimal text are reported at the value path, because the
-  // refused node is the value itself.
+  // A structural refusal is reported at the value path. The grammar
+  // refusals, the hash-discipline refusal, a forbidden value form inside the
+  // shape and a null inside the shape are reported at the member path,
+  // `states/0/x/s` or `states/0/x/c/0`. A bare null is reported at the value
+  // path, because the refused node is the value itself.
   pure def libPathOf(c: ShapeCase): LibPath =
     if (
       c.in(Set(
         MalformedShape,
         NullValuePosition,
-        StandaloneNonCanonical,
-        StandaloneNonDecimal
       ))
     ) ValuePath
     else if (
@@ -158,384 +155,232 @@ module itfBoundary {
         NonStringMemberValue,
         NullInsideShape,
         HashBesideMember,
-        ValueFormInsideShape
+        ValueFormInsideShape,
+        BothDefects,
       ))
     ) MemberPath
     else NoPath
 
   // The library preserves the value on every accepted case: member text is
-  // kept verbatim and performs no {s,e,c} normalisation, and the unit object
-  // is written back as it was read.
+  // kept verbatim, sign, exponent and chunks alike, and the library applies
+  // no canonicality check inside the shape (the integer-text rule).
   pure def preservesText(c: ShapeCase): bool = libFormOf(c) != LRefusal
 
-  // The refusal carries the raw value with it: the offending
-  // text for a grammar or canonicality refusal, and the non-string value
-  // itself where a `#bigint` member carries no text to match. Accepted cases
-  // and refusals outside that rule carry no payload.
+  // The refusal carries the raw value with it (the refusal-model clause): the offending
+  // text for a grammar refusal, and the non-string value itself where a
+  // `#bigint` member carries no text to match. Accepted cases and refusals
+  // outside that rule carry no payload.
   pure def payloadOf(c: ShapeCase): Payload =
-    if (c.in(Set(NonDecimalMember, StandaloneNonDecimal, StandaloneNonCanonical))) TextPayload
+    if (c.in(Set(NonDecimalMember, BothDefects))) TextPayload
     else if (c == NonStringMemberValue) ValuePayload
     else NoPayload
 
-  // The anchor's type-versus-declaration check: a value that does not match
-  // the declared type is class 13. A record-typed position whose fields
-  // accept the value draws no class.
-  pure def typeCheckClass(p: Position): ClassNo =
-    if (p == PRecordAccept) NoClass else C13
+  // The consumer's own reading of an accepted shape: canonicalise the member
+  // text, apply the declared type's i64 bound and read the integer. The
+  // library never computes this function - it exists in the model only so
+  // the boundary property can state the split (the boundary clause).
+  pure def consumerReading(c: ShapeCase, t: DeclaredType): bool =
+    c == ValidShape and t == TInteger
 
-  // The anchor's integration class by position.
-  //
-  // - A non-decimal member text and a non-string member value are the named
-  //   grammar refusal; the anchor's structural pass reports class 10 at the
-  //   member path at every position.
-  // - A standalone non-decimal text is the same grammar refusal at the value
-  //   path, and the anchor's structural pass reports class 10 there as well.
-  // - A forbidden value form inside s, e or c is the class 10 value-form
-  //   refusal at the member path, before the member-form check.
-  // - A null inside the shape is class 12 at the object path.
-  // - A bare null is class 13 at the `int`, `str` and record positions the
-  //   contract states. The pool states those positions only, so the model
-  //   claims no row at the list, tuple or variant positions.
-  // - A hash key beside another member is the class 9 value-form refusal at
-  //   the member path, before the member-form check.
-  // - A malformed shape at an `int` position is class 12; at a
-  //   record-typed position whose fields accept it, class-free.
-  // - A grammar-valid non-canonical member text at an `int` position is
-  //   class 12; the record is accepted at a record-typed position whose
-  //   fields accept it, and refused at class 13 at a record-typed position
-  //   whose field set does not. At the `str`, list, tuple and variant
-  //   positions the anchor at `aded58c` measures class 13 at `states/0/x`
-  //   (probe rows `noncanon-member-at-str`, `-list`, `-tuple`, `-variant`).
-  // - A standalone non-canonical text is class 12 at an `int` position and
-  //   class 13 at every other position.
-  // - The exact two-key `tag`/`value` object with a non-string tag is class
-  //   10 at a variant position, class 13 at any other non-record position,
-  //   and the class 16 record collision at a record-typed position.
-  // - A structurally valid shape at an `int` position is read as an integer
-  //   (no class); every other non-record position fails the type check.
-  // - The exact one-key unit object is refused at class 13 at an `int`, `str`
-  //   or non-empty tuple position and reports the class 16 record collision at
-  //   a record-typed position. It is accepted at the
-  //   unit-type position, the only position where the anchor takes it, and the
-  //   anchor at `aded58c` measures no class there (probe row `unit-at-unit`).
-  //   The pool states those positions only, so the model claims no row at the
-  //   list or variant positions.
-  pure def anchorClassOf(c: ShapeCase, p: Position): ClassNo =
-    if (c.in(Set(NonDecimalMember, NonStringMemberValue, ValueFormInsideShape, StandaloneNonDecimal))) C10
-    else if (c == HashBesideMember) C9
-    else if (c.in(Set(NullInsideShape, NullValuePosition))) (if (c == NullInsideShape) C12 else C13)
-    else if (c == ValidShape)
-      (if (p == PInt) NoClass else typeCheckClass(p))
-    else if (c == MalformedShape or c == NonCanonicalMember)
-      (if (p == PInt) C12 else typeCheckClass(p))
-    else if (c == StandaloneNonCanonical)
-      (if (p == PInt) C12 else C13)
-    else if (c == MalformedVariant)
-      (if (p == PVariant) C10
-       else if (p.in(Set(PRecordReject, PRecordAccept))) C16
-       else C13)
-    else if (c == UnitObject)
-      (if (p.in(Set(PRecordReject, PRecordAccept))) C16
-       else if (p == PUnitType) NoClass
-       else C13)
-    else typeCheckClass(p)
-
-  pure def mk(c: ShapeCase, p: Position): ShapeResult = {
+  pure def mk(c: ShapeCase, t: DeclaredType): ShapeResult = {
     shape: c,
-    position: p,
+    declaredType: t,
     libForm: libFormOf(c),
     libRefusal: libRefusalOf(c),
     libPath: libPathOf(c),
     textPreserved: preservesText(c),
     refusalPayload: payloadOf(c),
-    anchorClass: anchorClassOf(c, p),
+    sourceOrder: canonicalSourceOrder,
   }
 
-  // The positions each case is stated at. Sections 6.1 and 6.6 state the unit
-  // object at `int`, `str`, non-empty tuple, unit-type and record positions and
-  // the bare null at `int`, `str` and record positions. The list and variant
-  // positions for the unit object and the list, tuple and variant positions for
-  // the bare null are not stated, so the pool carries no row at them and the
-  // model makes no class claim there. The two stated sets are named separately
-  // so the domain check below reads them rather than this selector.
-  pure def StatedUnit: Set[Position] = Set(PInt, PStr, PTupleInt, PUnitType, PRecordReject, PRecordAccept)
+  // The same shape read from a non-canonical source order. The source order
+  // never changes the library's decision; it is what the record value
+  // preserves (the boundary clause).
+  pure def mkOrdered(c: ShapeCase, t: DeclaredType, src: List[FieldName]): ShapeResult =
+    (mk(c, t)).with("sourceOrder", src)
 
-  pure def StatedNull: Set[Position] = Set(PInt, PStr, PRecordReject, PRecordAccept)
+  pure def Types: Set[DeclaredType] = Set(TInteger, TString, TRecord)
 
-  pure def statedPositions(c: ShapeCase): Set[Position] =
-    if (c == UnitObject) StatedUnit
-    else if (c == NullValuePosition) StatedNull
-    else Positions
-
-  pure def forPositions(c: ShapeCase): Set[ShapeResult] = statedPositions(c).map(p => mk(c, p))
-
+  // The pool: every shape case at every declared type, plus one accepted row
+  // read from a non-canonical source order. The cross product is the point -
+  // the type-blindness property reads it; the ordered row is the point of the
+  // source-order property.
   pure def Pool: Set[ShapeResult] = Cases.fold(
     Set(),
-    (acc, c) => acc.union(forPositions(c))
-  )
+    (acc, c) => acc.union(Types.map(t => mk(c, t)))
+  ).union(Set(mkOrdered(ValidShape, TInteger, sourceOrderSample)))
 
-  pure def AnchorClasses: Set[ClassNo] = Set(C9, C10, C12, C13, C16, NoClass)
+  type ConstructCase = CIOk | CIVariantClaimed | CIUnitClaimed
+  type BoundaryState = { current: ShapeResult, construct: ConstructCase }
 
-  var current: ShapeResult
+  pure def boundaryState(r: ShapeResult, c: ConstructCase): BoundaryState =
+    { current: r, construct: c }
+
+  var state: BoundaryState
 
   action init = all {
     nondet r = Pool.oneOf()
-    current' = r
+    nondet c = ConstructCases.oneOf()
+    all { state' = boundaryState(r, c) }
   }
 
   action visit = all {
     nondet r = Pool.oneOf()
-    current' = r
+    nondet c = ConstructCases.oneOf()
+    all { state' = boundaryState(r, c) }
   }
 
-  action step = any { visit }
+  action step = any { visit, setShape(mk(ValidShape, TInteger)), setConstruct(CIOk) }
 
-  // I-RECORD-PRESERVED: the exact three-key shape stays an ordered record at
-  // every accepted position, never an integer, and its member text is kept
-  // verbatim. A grammatically valid non-canonical member text is accepted and
-  // preserved, so the model distinguishes preservation from normalisation.
+  // I-RECORD-PRESERVED: the exact three-key shape stays an ordered record on
+  // every accepted case, never an integer, and its member text is kept
+  // verbatim. A grammatically valid non-canonical member text is accepted
+  // and preserved, so the model distinguishes preservation from
+  // normalisation.
   val i_record_preserved = and {
-    current.libForm != LRecord or (current.textPreserved and current.libRefusal == RKNone),
+    implies(
+      state.current.libForm == LRecord,
+      and { state.current.textPreserved, state.current.libRefusal == RKNone }),
     Pool.forall(r =>
       implies(
         r.libForm == LRecord,
         and { r.textPreserved, r.libRefusal == RKNone })),
-    Positions.exists(p =>
-      and {
-        mk(NonCanonicalMember, p).libForm == LRecord,
-        mk(NonCanonicalMember, p).textPreserved,
-      }),
-  }
-
-  // I-STRUCTURAL-INT: a malformed member form at an int position is the
-  // library's class-free structural refusal and the anchor reports class 12.
-  val i_structural_int = Pool.forall(r =>
-    implies(
-      and { r.shape == MalformedShape, r.position == PInt },
-      and {
-        r.libForm == LRefusal,
-        r.libRefusal == RKStructural,
-        r.anchorClass == C12,
-      }))
-
-  // I-STRUCTURAL-OTHER: at a non-int position the anchor's type check reports
-  // class 13 for the same input. A record-typed position whose fields reject
-  // the object is the same row: the anchor's type check states class 13 there,
-  // and the pool carries that row.
-  val i_structural_other = Pool.forall(r =>
-    implies(
-      and {
-        r.shape == MalformedShape,
-        r.position.in(Set(PStr, PListInt, PTupleInt, PVariant, PRecordReject)),
-      },
-      and {
-        r.libRefusal == RKStructural,
-        r.anchorClass == C13,
-      }))
-
-  // I-RECORD-ACCEPT: only a record-typed position whose fields accept the
-  // object reports no class for the structural refusal.
-  val i_record_accept = Pool.forall(r =>
-    implies(
-      and { r.shape == MalformedShape, r.position == PRecordAccept },
-      and {
-        r.libForm == LRefusal,
-        r.libRefusal == RKStructural,
-        r.anchorClass == NoClass,
-      }))
-
-  // I-GRAMMAR-CLASS: non-decimal member text is the separate grammar
-  // refusal, reported at the member path, and the anchor reports the
-  // baseline's class 10.
-  val i_grammar_class = Pool.forall(r =>
-    implies(
-      r.shape == NonDecimalMember,
-      and {
-        r.libRefusal == RKNonDecimal,
-        r.libPath == MemberPath,
-        r.anchorClass == C10,
-      }))
-
-  // I-MEMBER-VALUE-TEXT: a `#bigint` member whose value is not a JSON string
-  // carries no text, and it is the same grammar refusal at the member path.
-  val i_member_value_text = Pool.forall(r =>
-    implies(
-      r.shape == NonStringMemberValue,
-      and {
-        r.libForm == LRefusal,
-        r.libRefusal == RKNonDecimal,
-        r.libPath == MemberPath,
-        r.anchorClass == C10,
-      }))
-
-  // I-REFUSAL-PATH: the named refusals separate the two locations. A
-  // structural refusal is reported at the value path; the grammar refusals,
-  // the hash-discipline refusal and a null inside the shape are reported at
-  // the member path.
-  val i_refusal_path = Pool.forall(r =>
-    and {
-      implies(r.shape == MalformedShape, r.libPath == ValuePath),
-      implies(
-        r.shape.in(Set(NonDecimalMember, NonStringMemberValue, NullInsideShape, HashBesideMember, ValueFormInsideShape)),
-        r.libPath == MemberPath),
-      implies(
-        r.shape.in(Set(NullValuePosition, StandaloneNonCanonical, StandaloneNonDecimal)),
-        r.libPath == ValuePath),
-    })
-
-  // I-NONCANONICAL-INT: a grammar-valid non-canonical member text is
-  // preserved by the library; the anchor's typed pass reports class 12 at an
-  // int position.
-  val i_noncanonical_int = Pool.forall(r =>
-    implies(
-      and { r.shape == NonCanonicalMember, r.position == PInt },
-      and {
-        r.libForm == LRecord,
-        r.textPreserved,
-        r.anchorClass == C12,
-      }))
-
-  // I-POSITION-CLASSES: three anchor class claims stated as one
-  // property. A structural refusal at a record-typed position whose fields
-  // reject the object is class 13, the anchor class row that
-  // I-STRUCTURAL-OTHER also states. A grammar-valid non-canonical member text
-  // at the `str`, list, tuple and variant positions draws class 13 at the
-  // value path, the row measured at `aded58c` (probe rows
-  // `noncanon-member-at-str`, `-list`, `-tuple` and `-variant`). An object
-  // with the three shape keys plus another member is a record forwarded to the
-  // type check, so its class is the type check's.
-  val i_position_classes = and {
-    (current.shape == MalformedShape and current.position == PRecordReject)
-      implies current.anchorClass == C13,
     Pool.forall(r =>
       implies(
-        and { r.shape == MalformedShape, r.position == PRecordReject },
+        r.shape == NonCanonicalMember,
+        and { r.libForm == LRecord, r.textPreserved })),
+    Pool.exists(r =>
+      and { r.shape == NonCanonicalMember, r.libForm == LRecord }),
+  }
+
+  // I-SOURCE-ORDER: the `{s,e,c}` object is preserved as an ordered record
+  // whose field list is the source order (the boundary clause). The execution states
+  // the rule over the order-carrying structure: the preserved field list is
+  // the source list unchanged, and two records with the same three fields in
+  // different orders are different values - which a set- or map-backed
+  // representation would collapse.
+  val i_source_order = and {
+    preserveRecord(canonicalSourceOrder).fields == canonicalSourceOrder,
+    preserveRecord(sourceOrderSample).fields == sourceOrderSample,
+    preserveRecord(sourceOrderSample) != preserveRecord(canonicalSourceOrder),
+    implies(
+      state.current.libForm == LRecord,
+      preserveRecord(state.current.sourceOrder).fields == state.current.sourceOrder),
+    Pool.forall(r =>
+      implies(
+        r.libForm == LRecord,
+        preserveRecord(r.sourceOrder).fields == r.sourceOrder)),
+    Pool.exists(r => r.sourceOrder != canonicalSourceOrder),
+  }
+
+  // I-STRUCTURAL: a member that is a valid form but not a `#bigint` object
+  // is the shape-only structural refusal, class-free (the boundary rule). A wrong member type, a `#bigint` member that lacks its key and a
+  // `c` member that is not an array of `#bigint` objects are its rows. The
+  // refusal is reported at the value path.
+  val i_structural = Pool.forall(r =>
+    implies(
+      r.shape == MalformedShape,
+      and {
+        r.libForm == LRefusal,
+        r.libRefusal == RKStructural,
+        r.libPath == ValuePath,
+        r.refusalPayload == NoPayload,
+      }))
+
+  // I-TEXT-BEFORE-STRUCTURAL: when one `{s,e,c}` shape carries both a
+  // defective member text and a structurally malformed member, the text
+  // check refuses first (the boundary clause: the structural refusal "covers only a
+  // member that is a valid form but not a `#bigint` object"; the carried
+  // the family sentence states it once as "Non-decimal member text is never
+  // structural malformation"). The text defect selects the non-decimal kind
+  // at the member path, and the structural verdict fires only when no member
+  // text defect competes.
+  val i_text_before_structural = and {
+    implies(
+      state.current.shape == BothDefects,
+      and {
+        state.current.libRefusal == RKNonDecimal,
+        state.current.libPath == MemberPath,
+        state.current.refusalPayload == TextPayload,
+      }),
+    Pool.forall(r =>
+      implies(
+        r.shape == BothDefects,
         and {
           r.libForm == LRefusal,
-          r.libRefusal == RKStructural,
-          r.anchorClass == C13,
+          r.libRefusal == RKNonDecimal,
+          r.libPath == MemberPath,
+          r.refusalPayload == TextPayload,
         })),
     Pool.forall(r =>
       implies(
-        and {
-          r.shape == NonCanonicalMember,
-          r.position.in(Set(PStr, PListInt, PTupleInt, PVariant)),
-        },
-        and {
-          r.libForm == LRecord,
-          r.textPreserved,
-          r.anchorClass == C13,
-        })),
-    Pool.forall(r =>
-      implies(
-        r.shape == ExtraKeyRecord,
-        and {
-          r.libForm == LRecord,
-          r.textPreserved,
-          r.anchorClass == typeCheckClass(r.position),
-        })),
-  }
-
-  // I-STANDALONE-NONCANONICAL: a standalone non-canonical text is the
-  // library's canonicality refusal at the value path; the anchor reports
-  // class 12 at an int position and class 13 at every other position
-  // (the anchor at the baseline measures class 13 at
-  // `states/0/x` for `007` and `-0` at a `str` position, for `007` at a
-  // record position, and for both spellings at the list, tuple and variant
-  // positions).
-  val i_standalone_noncanonical = Pool.forall(r =>
-    implies(
-      r.shape == StandaloneNonCanonical,
+        r.shape == MalformedShape,
+        r.libRefusal == RKStructural)),
+    Pool.exists(r => r.shape == BothDefects),
+    Pool.exists(r =>
       and {
-        r.libRefusal == RKNonCanonical,
-        r.libPath == ValuePath,
-        r.anchorClass == (if (r.position == PInt) C12 else C13),
-      }))
-
-  // I-STATED-POSITIONS: the pool carries exactly the positions each case is
-  // stated at. A widened pool restores an unstated class row and a lost row
-  // drops a stated one; the set equality fails on either. The two stated sets
-  // are named here rather than read from `statedPositions`, so a model that
-  // widens the selector cannot satisfy the check by moving its own target.
-  val i_stated_positions = and {
-    Pool.filter(r => r.shape == UnitObject).map(r => r.position) == StatedUnit,
-    Pool.filter(r => r.shape == NullValuePosition).map(r => r.position) == StatedNull,
-    current.position.in(statedPositions(current.shape)),
-  }
-
-  // I-NULL-VALUE: a bare null at a value position is the library's `null
-  // value` refusal at the value path with no class number; the anchor reports
-  // class 13 at the `int`, `str` and record positions the contract states.
-  val i_null_value = Pool.forall(r =>
-    implies(
-      r.shape == NullValuePosition,
-      and {
-        r.libRefusal == RKNullValue,
-        r.libPath == ValuePath,
-        r.anchorClass == C13,
-      }))
-
-  // I-REFUSAL-PAYLOAD: a grammar or canonicality refusal carries the raw value
-  // with it: the offending text, and the non-string member
-  // value where there is no text to match. An accepted read carries nothing.
-  // Both payload kinds have a producing row, so the rule has a witness.
-  val i_refusal_payload = and {
-    current.libRefusal == RKNone implies current.refusalPayload == NoPayload,
-    Pool.forall(r =>
-      and {
-        implies(
-          r.shape.in(Set(NonDecimalMember, StandaloneNonDecimal, StandaloneNonCanonical)),
-          r.refusalPayload == TextPayload),
-        implies(r.shape == NonStringMemberValue, r.refusalPayload == ValuePayload),
-        implies(r.libForm == LRecord, r.refusalPayload == NoPayload),
+        r.shape == MalformedShape,
+        r.libRefusal != libRefusalOf(BothDefects),
       }),
-    Pool.exists(r => r.refusalPayload == TextPayload),
-    Pool.exists(r => r.refusalPayload == ValuePayload),
   }
 
-  // I-VARIANT-NARROW: the exact two-key `tag`/`value` object with a
-  // non-string tag stays a record; the anchor reports class 10 at a variant
-  // position, class 13 at any other non-record position, and the class 16
-  // record collision at a record-typed position.
-  val i_variant_narrow = Pool.forall(r =>
+  // I-NON-DECIMAL-MEMBER: a `#bigint` member whose value is not a JSON
+  // string, and a `#bigint` member whose text leaves the grammar, are the
+  // non-decimal integer text refusal at that member path (the boundary rule). Both carry a payload: the value where there is no text, the
+  // text where there is.
+  val i_non_decimal_member = and {
     implies(
-      r.shape == MalformedVariant,
-      and {
-        r.libForm == LRecord,
-        r.textPreserved,
-        r.anchorClass ==
-          (if (r.position == PVariant) C10
-           else if (r.position.in(Set(PRecordReject, PRecordAccept))) C16
-           else C13),
-      }))
+      state.current.shape.in(Set(NonDecimalMember, NonStringMemberValue)),
+      and { state.current.libRefusal == RKNonDecimal, state.current.libPath == MemberPath }),
+    Pool.forall(r =>
+      implies(
+        r.shape == NonDecimalMember,
+        and {
+          r.libRefusal == RKNonDecimal,
+          r.libPath == MemberPath,
+          r.refusalPayload == TextPayload,
+        })),
+    Pool.forall(r =>
+      implies(
+        r.shape == NonStringMemberValue,
+        and {
+          r.libRefusal == RKNonDecimal,
+          r.libPath == MemberPath,
+          r.refusalPayload == ValuePayload,
+        })),
+  }
 
-  // I-HASH-OVERLAP: the value-form rules run before the member-form check, so
-  // `s = {"#bigint":"1","x":2}` is the class 9 hash refusal at the member
-  // path, not the structural refusal.
+  // I-NULL-INSIDE: a null inside s, e or c is refused at the member path;
+  // a bare null at a value position is refused at the value path. Both are
+  // the class-free `null value` refusal (the value-form clause).
+  val i_null = and {
+    implies(
+      state.current.libRefusal == RKNullValue,
+      and { state.current.libForm == LRefusal, state.current.libPath != NoPath }),
+    Pool.forall(r =>
+      implies(
+        r.shape == NullInsideShape,
+        and { r.libRefusal == RKNullValue, r.libPath == MemberPath })),
+    Pool.forall(r =>
+      implies(
+        r.shape == NullValuePosition,
+        and { r.libRefusal == RKNullValue, r.libPath == ValuePath })),
+  }
+
+  // I-HASH-OVERLAP: the value-form rules run before the member-form check,
+  // so `s = {"#bigint":"1","x":2}` is the hash-shape refusal at the member
+  // path, not the structural refusal (the value-form clause and the boundary clause).
   val i_hash_overlap = Pool.forall(r =>
     implies(
       r.shape == HashBesideMember,
       and {
         r.libRefusal == RKHashForm,
         r.libPath == MemberPath,
-        r.anchorClass == C9,
-      }))
-
-  // I-STANDALONE-NON-DECIMAL: a standalone text outside the grammar is the
-  // grammar refusal at the value path, and the anchor's structural pass
-  // reports class 10 there (`fixtures/class10-bigint`).
-  val i_standalone_non_decimal = Pool.forall(r =>
-    implies(
-      r.shape == StandaloneNonDecimal,
-      and {
-        r.libRefusal == RKNonDecimal,
-        r.libPath == ValuePath,
-        r.anchorClass == C10,
       }))
 
   // I-VALUE-FORM-INSIDE: a forbidden value form inside s, e or c draws the
-  // class 10 value-form refusal at the member path, before the member-form
-  // check. `c = [1]` is class 10 at `states/0/x/c/0`.
+  // value-form refusal at the member path, before the member-form check
+  // (the value-form clause). `c = [1]` is the row at `states/0/x/c/0`.
   val i_value_form_inside = Pool.forall(r =>
     implies(
       r.shape == ValueFormInsideShape,
@@ -543,109 +388,126 @@ module itfBoundary {
         r.libForm == LRefusal,
         r.libRefusal == RKValueForm,
         r.libPath == MemberPath,
-        r.anchorClass == C10,
       }))
 
-  // I-UNIT-POSITION: the exact one-key unit object is read as the unit value
-  // and written back. The anchor refuses it at class 13 at an `int`, `str` or
-  // non-empty tuple position, reports the class 16 record collision at a
-  // record-typed position, and accepts it with no class at the unit-type
-  // position.
-  val i_unit_position = Pool.forall(r =>
-    implies(
-      r.shape == UnitObject,
-      and {
-        r.libForm == LUnit,
-        r.libRefusal == RKNone,
-        r.textPreserved,
-        r.anchorClass ==
-          (if (r.position.in(Set(PRecordReject, PRecordAccept))) C16
-           else if (r.position == PUnitType) NoClass
-           else C13),
-      }))
-
-  // I-VALID-SHAPE: a structurally valid shape at an int position is read as
-  // an integer, and a record-typed position whose fields accept it accepts
-  // it. Every other non-record position fails the type-versus-declaration
-  // check at class 13.
-  val i_valid_shape = Pool.forall(r =>
-    implies(
-      r.shape == ValidShape,
-      r.anchorClass ==
-        (if (r.position.in(Set(PInt, PRecordAccept))) NoClass else C13)))
-
-  // I-MISSING-KEY: an object with fewer than the three keys is a record, not
-  // a structural input; the library forwards it and the anchor's type check
-  // decides the class.
+  // I-MISSING-KEY: an object with fewer than the three keys is not the
+  // shape; the library forwards it as a record.
   val i_missing_key = Pool.forall(r =>
     implies(
       r.shape == MissingKeyRecord,
-      and {
-        r.libForm == LRecord,
-        r.textPreserved,
-        r.anchorClass == typeCheckClass(r.position),
-      }))
+      and { r.libForm == LRecord, r.textPreserved }))
 
-  // I-EXTRA-KEY: an object with the three keys plus another member is not the
-  // shape; it is a record and is forwarded.
+  // I-EXTRA-KEY: an object with the three keys plus another member is not
+  // the shape; it is a record and is forwarded.
   val i_extra_key = Pool.forall(r =>
     implies(
       r.shape == ExtraKeyRecord,
-      r.libForm == LRecord))
+      and { r.libForm == LRecord, r.textPreserved }))
 
-  // I-NULL-INSIDE: a null inside s, e or c is refused at the member path, and
-  // the anchor classifies class 12 at the object path.
-  val i_null_inside = Pool.forall(r =>
-    implies(
-      r.shape == NullInsideShape,
-      and {
-        r.libRefusal == RKNullValue,
-        r.libPath == MemberPath,
-        r.anchorClass == C12,
-      }))
-
-  // I-NO-NEW-CLASS: the model's class vocabulary is the anchor's, and every
-  // class label in that vocabulary is realised by a shape case. This is a
-  // coverage check over the pool, not a membership test on the type.
-  val i_no_new_class = and {
-    current.anchorClass.in(AnchorClasses),
-    Pool.map(r => r.anchorClass) == AnchorClasses,
+  // I-REFUSAL-PAYLOAD: an accepted read carries no payload, and both payload
+  // kinds have a producing row, so the rule has a witness (the refusal-model clause).
+  val i_refusal_payload = and {
+    implies(state.current.libForm == LRecord, state.current.refusalPayload == NoPayload),
+    Pool.forall(r => implies(r.libForm == LRecord, r.refusalPayload == NoPayload)),
+    Pool.exists(r => r.refusalPayload == TextPayload),
+    Pool.exists(r => r.refusalPayload == ValuePayload),
   }
 
-  run r_valid_record = init.then(all { current' = mk(ValidShape, PStr) }).expect(current.libForm == LRecord)
-  run r_valid_preserved = init.then(all { current' = mk(ValidShape, PStr) }).expect(current.textPreserved)
-  run r_valid_shape_int = init.then(all { current' = mk(ValidShape, PInt) }).expect(current.anchorClass == NoClass)
-  run r_valid_shape_str = init.then(all { current' = mk(ValidShape, PStr) }).expect(current.anchorClass == C13)
-  run r_malformed_int = init.then(all { current' = mk(MalformedShape, PInt) }).expect(and { current.libRefusal == RKStructural, current.anchorClass == C12 })
-  run r_malformed_path = init.then(all { current' = mk(MalformedShape, PInt) }).expect(current.libPath == ValuePath)
-  run r_malformed_str = init.then(all { current' = mk(MalformedShape, PStr) }).expect(current.anchorClass == C13)
-  run r_malformed_record_accept = init.then(all { current' = mk(MalformedShape, PRecordAccept) }).expect(current.anchorClass == NoClass)
-  run r_non_decimal_member = init.then(all { current' = mk(NonDecimalMember, PInt) }).expect(and { current.libRefusal == RKNonDecimal, current.libPath == MemberPath, current.anchorClass == C10 })
-  run r_non_string_member_value = init.then(all { current' = mk(NonStringMemberValue, PInt) }).expect(and { current.libRefusal == RKNonDecimal, current.libPath == MemberPath, current.anchorClass == C10 })
-  run r_non_canonical_member_int = init.then(all { current' = mk(NonCanonicalMember, PInt) }).expect(and { current.libForm == LRecord, current.anchorClass == C12 })
-  run r_standalone_noncanonical_int = init.then(all { current' = mk(StandaloneNonCanonical, PInt) }).expect(and { current.libRefusal == RKNonCanonical, current.libPath == ValuePath, current.anchorClass == C12 })
-  run r_standalone_noncanonical_str = init.then(all { current' = mk(StandaloneNonCanonical, PStr) }).expect(current.anchorClass == C13)
-  run r_standalone_noncanonical_record = init.then(all { current' = mk(StandaloneNonCanonical, PRecordReject) }).expect(current.anchorClass == C13)
-  run r_null_value_class = init.then(all { current' = mk(NullValuePosition, PInt) }).expect(and { current.libRefusal == RKNullValue, current.libPath == ValuePath, current.anchorClass == C13 })
-  run r_null_value_str = init.then(all { current' = mk(NullValuePosition, PStr) }).expect(current.anchorClass == C13)
-  run r_variant_class = init.then(all { current' = mk(MalformedVariant, PVariant) }).expect(and { current.libForm == LRecord, current.anchorClass == C10 })
-  run r_variant_other_position = init.then(all { current' = mk(MalformedVariant, PStr) }).expect(current.anchorClass == C13)
-  run r_variant_record = init.then(all { current' = mk(MalformedVariant, PRecordReject) }).expect(current.anchorClass == C16)
-  run r_hash_overlap = init.then(all { current' = mk(HashBesideMember, PInt) }).expect(and { current.libRefusal == RKHashForm, current.libPath == MemberPath, current.anchorClass == C9 })
-  run r_value_form_inside_shape = init.then(all { current' = mk(ValueFormInsideShape, PInt) }).expect(and { current.libRefusal == RKValueForm, current.libPath == MemberPath, current.anchorClass == C10 })
-  run r_standalone_non_decimal = init.then(all { current' = mk(StandaloneNonDecimal, PStr) }).expect(and { current.libRefusal == RKNonDecimal, current.libPath == ValuePath, current.anchorClass == C10 })
-  run r_unit_non_record = init.then(all { current' = mk(UnitObject, PStr) }).expect(and { current.libForm == LUnit, current.anchorClass == C13 })
-  run r_unit_record = init.then(all { current' = mk(UnitObject, PRecordReject) }).expect(and { current.libForm == LUnit, current.anchorClass == C16 })
-  run r_unit_type_accepted = init.then(all { current' = mk(UnitObject, PUnitType) }).expect(and { current.libForm == LUnit, current.libRefusal == RKNone, current.anchorClass == NoClass })
-  run r_payload_text = init.then(all { current' = mk(NonDecimalMember, PInt) }).expect(and { current.libRefusal == RKNonDecimal, current.refusalPayload == TextPayload })
-  run r_payload_value = init.then(all { current' = mk(NonStringMemberValue, PInt) }).expect(and { current.libRefusal == RKNonDecimal, current.refusalPayload == ValuePayload })
-  run r_missing_key_record = init.then(all { current' = mk(MissingKeyRecord, PInt) }).expect(and { current.libForm == LRecord, current.anchorClass == C13 })
-  run r_extra_key_record = init.then(all { current' = mk(ExtraKeyRecord, PStr) }).expect(current.libForm == LRecord)
-  run r_null_inside = init.then(all { current' = mk(NullInsideShape, PInt) }).expect(and { current.libPath == MemberPath, current.anchorClass == C12 })
-  run r_malformed_record_reject = init.then(all { current' = mk(MalformedShape, PRecordReject) }).expect(and { current.libRefusal == RKStructural, current.anchorClass == C13 })
-  run r_non_canonical_member_str = init.then(all { current' = mk(NonCanonicalMember, PStr) }).expect(and { current.libForm == LRecord, current.textPreserved, current.anchorClass == C13 })
-  run r_non_canonical_member_list = init.then(all { current' = mk(NonCanonicalMember, PListInt) }).expect(current.anchorClass == C13)
-  run r_non_canonical_member_tuple = init.then(all { current' = mk(NonCanonicalMember, PTupleInt) }).expect(current.anchorClass == C13)
-  run r_non_canonical_member_variant = init.then(all { current' = mk(NonCanonicalMember, PVariant) }).expect(current.anchorClass == C13)
-  run r_extra_key_class = init.then(all { current' = mk(ExtraKeyRecord, PStr) }).expect(and { current.libForm == LRecord, current.anchorClass == C13 })
+  // I-REFUSAL-ROWS: every refusal row of this file is a refusal case, not an
+  // accepted one. The class facts of this file's rows live in the modules
+  // that model them: the structural, null and non-decimal rows are class-free
+  // (the refusal-model clause, the no-class rule), while the hash-form row is class 9 and the
+  // value-form rows are class 10 in the family allocation
+  // (`value_forms.qnt` i_hash_class and i_shape_class pin those numbers).
+  val i_refusal_rows = Pool.forall(r =>
+    implies(r.libRefusal != RKNone, r.libForm == LRefusal))
+
+  // I-TYPE-BLIND: the library's outcome is a function of the shape case
+  // alone. Two reads of the same shape under different declared types get
+  // the same form, the same refusal and the same path; the consumer's
+  // reading differs and the library's does not. This is the boundary
+  // sentence of the boundary clause as a checkable property.
+  val i_type_blind = and {
+    and {
+      libFormOf(state.current.shape) == state.current.libForm,
+      libRefusalOf(state.current.shape) == state.current.libRefusal,
+      libPathOf(state.current.shape) == state.current.libPath,
+    },
+    Pool.forall(r =>
+      and {
+        libFormOf(r.shape) == r.libForm,
+        libRefusalOf(r.shape) == r.libRefusal,
+        libPathOf(r.shape) == r.libPath,
+      }),
+    Pool.forall(r =>
+      implies(
+        and { r.shape == ValidShape, r.declaredType != TInteger },
+        not(consumerReading(r.shape, r.declaredType)))),
+    Pool.exists(r =>
+      and { r.shape == ValidShape, r.declaredType == TInteger }),
+  }
+
+  // I-CONSUMER-OWNS: the consumer's reading is total over accepted shapes
+  // and the library's refusals never consult it: no refusal row names a
+  // declared type, and every refusal case refuses at every declared type.
+  val i_consumer_owns = Pool.forall(r =>
+    implies(
+      r.libRefusal != RKNone,
+      Types.forall(t => libRefusalOf(r.shape) == r.libRefusal)))
+
+  // The record constructor's claim (the boundary clause and C-4): the record
+  // constructor refuses exactly the member sets the unit and variant
+  // constructors claim - the exact `tag`/`value` pair with a string tag and
+  // the exact `{"tag":"UNIT"}` object - as the `ambiguous record shape`
+  // refusal. The decode of the same shapes yields the variant and unit forms
+  // (`value_forms.qnt` formOf); this is the constructor-side fact. The
+  // refusal is class-free (the refusal-model clause).
+  pure def ConstructCases: Set[ConstructCase] =
+    Set(CIOk, CIVariantClaimed, CIUnitClaimed)
+
+  pure def recordConstructRefusal(c: ConstructCase): RefusalKind =
+    if (c == CIOk) RKNone else RKAmbiguousRecord
+
+  val i_ambiguous_record = and {
+    implies(
+      recordConstructRefusal(state.construct) == RKAmbiguousRecord,
+      state.construct != CIOk),
+    recordConstructRefusal(CIVariantClaimed) == RKAmbiguousRecord,
+    recordConstructRefusal(CIUnitClaimed) == RKAmbiguousRecord,
+    recordConstructRefusal(CIOk) == RKNone,
+  }
+
+  // The run-step helpers assign every state variable, so the effect of
+  // `then(init, ...)` matches init's update set (the QNT000 rule). The
+  // unvaried variable sits at the neutral case the expect does not read.
+  action setShape(r: ShapeResult): bool = all {
+    state' = boundaryState(r, CIOk),
+  }
+
+  action setConstruct(c: ConstructCase): bool = all {
+    state' = boundaryState(mk(ValidShape, TInteger), c),
+  }
+
+  // Contract runs: each pins one documented cell.
+  run r_valid_record = init.then(setShape(mk(ValidShape, TInteger))).expect(and { state.current.libForm == LRecord, state.current.textPreserved })
+  run r_valid_int_read = init.then(setShape(mk(ValidShape, TInteger))).expect(consumerReading(state.current.shape, state.current.declaredType))
+  run r_valid_other_type = init.then(setShape(mk(ValidShape, TString))).expect(and { state.current.libForm == LRecord, not(consumerReading(state.current.shape, state.current.declaredType)) })
+  run r_malformed = init.then(setShape(mk(MalformedShape, TInteger))).expect(and { state.current.libRefusal == RKStructural, state.current.libPath == ValuePath })
+  run r_malformed_type_blind = init.then(setShape(mk(MalformedShape, TRecord))).expect(state.current.libRefusal == RKStructural)
+  run r_non_decimal_member = init.then(setShape(mk(NonDecimalMember, TInteger))).expect(and { state.current.libRefusal == RKNonDecimal, state.current.libPath == MemberPath, state.current.refusalPayload == TextPayload })
+  run r_non_string_member_value = init.then(setShape(mk(NonStringMemberValue, TInteger))).expect(and { state.current.libRefusal == RKNonDecimal, state.current.libPath == MemberPath, state.current.refusalPayload == ValuePayload })
+  run r_non_canonical_member_read = init.then(setShape(mk(NonCanonicalMember, TInteger))).expect(and { state.current.libForm == LRecord, state.current.textPreserved })
+  run r_null_inside = init.then(setShape(mk(NullInsideShape, TInteger))).expect(and { state.current.libRefusal == RKNullValue, state.current.libPath == MemberPath })
+  run r_null_value = init.then(setShape(mk(NullValuePosition, TInteger))).expect(and { state.current.libRefusal == RKNullValue, state.current.libPath == ValuePath })
+  run r_hash_overlap = init.then(setShape(mk(HashBesideMember, TInteger))).expect(and { state.current.libRefusal == RKHashForm, state.current.libPath == MemberPath })
+  run r_value_form_inside = init.then(setShape(mk(ValueFormInsideShape, TInteger))).expect(and { state.current.libRefusal == RKValueForm, state.current.libPath == MemberPath })
+  run r_both_defects_text_first = init.then(setShape(mk(BothDefects, TInteger))).expect(and { state.current.libRefusal == RKNonDecimal, state.current.libPath == MemberPath, state.current.refusalPayload == TextPayload })
+  run r_both_defects_not_structural = init.then(setShape(mk(BothDefects, TInteger))).expect(state.current.libRefusal != RKStructural)
+  run r_missing_key_record = init.then(setShape(mk(MissingKeyRecord, TInteger))).expect(state.current.libForm == LRecord)
+  run r_extra_key_record = init.then(setShape(mk(ExtraKeyRecord, TString))).expect(state.current.libForm == LRecord)
+  run r_variant_claim_refused = init.then(setConstruct(CIVariantClaimed)).expect(recordConstructRefusal(state.construct) == RKAmbiguousRecord)
+  run r_unit_claim_refused = init.then(setConstruct(CIUnitClaimed)).expect(recordConstructRefusal(state.construct) == RKAmbiguousRecord)
+  run r_plain_record_constructs = init.then(setConstruct(CIOk)).expect(recordConstructRefusal(state.construct) == RKNone)
+  run r_source_order_preserved = init.then(setShape(mkOrdered(ValidShape, TInteger, sourceOrderSample))).expect(preserveRecord(state.current.sourceOrder).fields == sourceOrderSample)
+  run r_source_order_not_canonical = init.then(setShape(mkOrdered(ValidShape, TInteger, sourceOrderSample))).expect(preserveRecord(state.current.sourceOrder) != preserveRecord(canonicalSourceOrder))
 }

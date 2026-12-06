@@ -1,9 +1,9 @@
 (executable
  (name bench_decode)
  (modules bench_decode)
- (libraries itf))
+ (libraries itf unix))
 
 (executable
  (name bench_record)
  (modules bench_record)
- (libraries itf))
+ (libraries itf unix))

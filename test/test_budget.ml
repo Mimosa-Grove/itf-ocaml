@@ -5,6 +5,7 @@
 module Reader = Itf.Reader
 module Value = Itf.Value
 module Writer = Itf.Writer
+module Json = Itf.Json
 
 let failures = ref 0
 
@@ -53,7 +54,8 @@ let stopped label = function
 
 let refused_outcome label = function
   | Reader.Refused refusal -> refusal
-  | Reader.Completed _ -> failwith (label ^ ": expected a refusal, got completion")
+  | Reader.Completed _ ->
+      failwith (label ^ ": expected a refusal, got completion")
   | Reader.Stopped visit ->
       failwith
         (Printf.sprintf "%s: expected a refusal, got a stop at node %d" label
@@ -120,8 +122,7 @@ let stopped_outcome () =
 
 let stop_before_refusal () =
   let refusal = refused_outcome "unstopped" (Reader.read refusal_fixture) in
-  require "refusal kind"
-    (refusal.Reader.kind = Reader.Non_decimal_integer_text);
+  require "refusal kind" (refusal.Reader.kind = Reader.Non_decimal_integer_text);
   require "refusal path" (refusal.Reader.path = Some "states/0/x");
   let visit =
     stopped "stop before refusal"
@@ -136,8 +137,7 @@ let stop_before_refusal () =
 
 let stop_first () =
   let visit =
-    stopped "first node"
-      (Reader.read ~budget:(fun _ -> Reader.Stop) fixture)
+    stopped "first node" (Reader.read ~budget:(fun _ -> Reader.Stop) fixture)
   in
   require_int "count" 1 visit.count;
   require_string "path" "" visit.path;
@@ -169,10 +169,7 @@ let never_stops () =
 let callback_exception () =
   let raised =
     try
-      ignore
-        (Reader.read
-           ~budget:(fun _ -> failwith "budget boom")
-           fixture);
+      ignore (Reader.read ~budget:(fun _ -> failwith "budget boom") fixture);
       false
     with Failure message -> message = "budget boom"
   in
@@ -194,9 +191,7 @@ let timing () =
   let sink = ref 0 in
   let plain () =
     for _ = 1 to iterations do
-      match Reader.read fixture with
-      | Reader.Completed _ -> incr sink
-      | _ -> ()
+      match Reader.read fixture with Reader.Completed _ -> incr sink | _ -> ()
     done
   in
   let budgeted () =
@@ -227,9 +222,9 @@ let trace_order_contract () =
     | Error error -> failwith ("trace write: " ^ Value.kind_name error.kind)
   in
   require_string "member order"
-    {|{"vars":["x"],"states":[],"#meta":{"format":"ITF"},"loop":2,"params":[],"extra":1}|}
+    {|{"#meta":{"format":"ITF"},"extra":1,"loop":2,"params":[],"states":[],"vars":["x"]}|}
     bytes;
-  "vars, states, #meta, loop, params, extras"
+  "#meta, extra, loop, params, states, vars (sorted by rendered form)"
 
 let hash_field_contract () =
   let result = Value.record [ ("#x", Value.bool true) ] in
@@ -243,11 +238,21 @@ let hash_field_contract () =
 let loop_contract () =
   let refused =
     match Reader.make_trace ~vars:[ "x" ] ~states:[] ~loop:"1.5" () with
-    | Ok _ -> failwith "a non-integer loop was constructed"
+    | Ok _ -> failwith "a non-decimal loop text was constructed"
     | Error refusal -> refusal
   in
-  require "kind" (refused.Reader.kind = Reader.Loop_shape);
+  require "kind" (refused.Reader.kind = Reader.Non_decimal_integer_text);
+  require "class" (Reader.class_number refused.Reader.kind = None);
   require "path" (refused.Reader.path = Some "loop");
+  let refused =
+    match Reader.make_trace ~vars:[ "x" ] ~states:[] ~loop:"-0" () with
+    | Ok _ -> failwith "a non-canonical loop text was constructed"
+    | Error refusal -> refusal
+  in
+  require "canonical kind"
+    (refused.Reader.kind = Reader.Non_canonical_integer_text);
+  require "canonical class" (Reader.class_number refused.Reader.kind = None);
+  require "canonical path" (refused.Reader.path = Some "loop");
   let integer =
     match Reader.make_trace ~vars:[ "x" ] ~states:[] ~loop:"2" () with
     | Ok trace -> trace
@@ -259,11 +264,10 @@ let loop_contract () =
     | Ok bytes -> bytes
     | Error error -> failwith ("loop write: " ^ Value.kind_name error.kind)
   in
-  require_string "loop bytes" {|{"vars":["x"],"states":[],"loop":2}|} bytes;
+  require_string "loop bytes" {|{"loop":2,"states":[],"vars":["x"]}|} bytes;
   "a non-integer loop is refused at trace construction; an integer is kept"
 
-let deep_trace_stop () =
-  let depth = 50000 in
+let deep_trace_input depth =
   let buffer = Buffer.create ((2 * depth) + 64) in
   Buffer.add_string buffer {|{"vars":["x"],"states":[{"#meta":{"index":0},"x":|};
   for _ = 1 to depth do
@@ -273,11 +277,17 @@ let deep_trace_stop () =
     Buffer.add_char buffer ']'
   done;
   Buffer.add_string buffer "}]}";
-  let input = Buffer.contents buffer in
+  Buffer.contents buffer
+
+(* The opt-out keeps the budget as the escape hatch for cost: the parse runs
+   unbounded and the walk stops before the decode. *)
+let deep_trace_stop () =
+  let depth = 50000 in
+  let input = deep_trace_input depth in
   require "trace is at least 100 KB" (String.length input >= 100000);
   let visit =
     stopped "deep trace stop"
-      (Reader.read
+      (Reader.read ~max_depth:None
          ~budget:(fun (visit : Reader.visit) ->
            if visit.count >= 10 then Reader.Stop else Reader.Continue)
          input)
@@ -286,6 +296,154 @@ let deep_trace_stop () =
   require_string "stop path" "states/0/x/0/0" visit.path;
   Printf.sprintf "%d bytes, %d deep, stopped at node %d" (String.length input)
     depth visit.count
+
+(* The default bound refuses at the parse stage, before the walk starts, so a
+   stop cannot pre-empt it without the opt-out. *)
+let deep_trace_bound () =
+  let input = deep_trace_input 50000 in
+  let refusal =
+    refused_outcome "deep trace bound"
+      (Reader.read ~budget:(fun _ -> Reader.Stop) input)
+  in
+  require "kind" (refusal.Reader.kind = Reader.Max_depth);
+  "the depth bound refuses before the budget walk"
+
+(* IVF-001: the budget callback covers every node-visiting entry point. A
+   counting callback observes one consultation per visited node, and a stop is
+   a returned Stopped outcome that pre-empts the decode. *)
+let parse_completed label input =
+  match Json.parse input with
+  | Json.Completed tree -> tree
+  | Json.Refused error ->
+      failwith
+        (Printf.sprintf "%s: unexpected parse refusal at byte %d" label
+           error.Json.offset)
+  | Json.Stopped visit ->
+      failwith
+        (Printf.sprintf "%s: unexpected parse stop at node %d" label visit.count)
+
+let budget_decode_trace () =
+  let tree = parse_completed "budget decode_trace" fixture in
+  let seen = ref 0 in
+  let trace =
+    match
+      Reader.decode_trace
+        ~budget:(fun (_ : Reader.visit) ->
+          incr seen;
+          Reader.Continue)
+        tree
+    with
+    | Reader.Completed trace -> trace
+    | Reader.Refused refusal ->
+        failwith ("unexpected refusal: " ^ describe refusal)
+    | Reader.Stopped visit ->
+        failwith
+          (Printf.sprintf "unexpected stop at node %d" visit.Reader.count)
+  in
+  require_int "consultations" 6 !seen;
+  require "trace decoded" (trace.Reader.vars = [ "x" ]);
+  "decode_trace: six consultations, one per node and completion"
+
+let budget_decode_trace_stop () =
+  let tree = parse_completed "budget decode_trace stop" fixture in
+  let visit =
+    match
+      Reader.decode_trace
+        ~budget:(fun (visit : Reader.visit) ->
+          if visit.count = 5 then Reader.Stop else Reader.Continue)
+        tree
+    with
+    | Reader.Stopped visit -> visit
+    | Reader.Completed _ -> failwith "decode_trace: expected a stop"
+    | Reader.Refused refusal ->
+        failwith ("decode_trace: expected a stop, got " ^ describe refusal)
+  in
+  require_int "count" 5 visit.Reader.count;
+  require_string "path" "states/0" visit.Reader.path;
+  require_int "offset" 24 visit.Reader.offset;
+  "decode_trace: the stop pre-empts the decode"
+
+let budget_decode_value () =
+  let tree = parse_completed "budget decode_value" fixture in
+  let seen = ref 0 in
+  let _value =
+    match
+      Reader.decode_value
+        ~budget:(fun (_ : Reader.visit) ->
+          incr seen;
+          Reader.Continue)
+        tree
+    with
+    | Reader.Completed value -> value
+    | Reader.Refused refusal ->
+        failwith ("unexpected refusal: " ^ describe refusal)
+    | Reader.Stopped visit ->
+        failwith
+          (Printf.sprintf "unexpected stop at node %d" visit.Reader.count)
+  in
+  require_int "consultations" 6 !seen;
+  "decode_value: six consultations, one per node and completion"
+
+let budget_decode_value_stop () =
+  let tree = parse_completed "budget decode_value stop" fixture in
+  let visit =
+    match
+      Reader.decode_value
+        ~budget:(fun (visit : Reader.visit) ->
+          if visit.count = 5 then Reader.Stop else Reader.Continue)
+        tree
+    with
+    | Reader.Stopped visit -> visit
+    | Reader.Completed _ -> failwith "decode_value: expected a stop"
+    | Reader.Refused refusal ->
+        failwith ("decode_value: expected a stop, got " ^ describe refusal)
+  in
+  require_int "count" 5 visit.Reader.count;
+  require_string "path" "states/0" visit.Reader.path;
+  require_int "offset" 24 visit.Reader.offset;
+  "decode_value: the stop pre-empts the decode"
+
+let budget_parse () =
+  let seen = ref 0 in
+  let _tree =
+    match
+      Json.parse
+        ~budget:(fun (_ : Reader.visit) ->
+          incr seen;
+          Json.Continue)
+        fixture
+    with
+    | Json.Completed tree -> tree
+    | Json.Refused error ->
+        failwith
+          (Printf.sprintf "parse: unexpected refusal at byte %d"
+             error.Json.offset)
+    | Json.Stopped visit ->
+        failwith
+          (Printf.sprintf "parse: unexpected stop at node %d" visit.count)
+  in
+  require_int "consultations" 6 !seen;
+  "parse: six consultations, one per node and completion"
+
+let budget_parse_stop () =
+  let visit =
+    match
+      Json.parse
+        ~budget:(fun (visit : Reader.visit) ->
+          if visit.count = 5 then Json.Stop else Json.Continue)
+        fixture
+    with
+    | Json.Stopped visit -> visit
+    | Json.Completed _ -> failwith "parse: expected a stop"
+    | Json.Refused error ->
+        failwith
+          (Printf.sprintf "parse: expected a stop, got a refusal at byte %d"
+             error.Json.offset)
+  in
+  require_int "count" 5 visit.Reader.count;
+  require_string "path" "states/0" visit.Reader.path;
+  require_int "offset" 24 visit.Reader.offset;
+  "parse: the stop pre-empts the tree result"
 
 let () =
   cell "budget: one consultation per node" call_count;
@@ -299,10 +457,17 @@ let () =
   cell "budget: timing with and without a callback" timing;
   cell "contract: trace member order" trace_order_contract;
   cell "contract: # record field refused at construction" hash_field_contract;
-  cell "contract: non-integer loop refused at trace construction"
+  cell "contract: non-canonical loop refused at trace construction"
     loop_contract;
   cell "budget: deep trace stops before the parse cost" deep_trace_stop;
-  if !failures = 0 then Printf.printf "CELLS: 13 passed\n%!"
+  cell "budget: the depth bound precedes the walk" deep_trace_bound;
+  cell "budget: decode_trace consults per node" budget_decode_trace;
+  cell "budget: decode_trace stop outcome" budget_decode_trace_stop;
+  cell "budget: decode_value consults per node" budget_decode_value;
+  cell "budget: decode_value stop outcome" budget_decode_value_stop;
+  cell "budget: parse consults per node" budget_parse;
+  cell "budget: parse stop outcome" budget_parse_stop;
+  if !failures = 0 then Printf.printf "CELLS: 20 passed\n%!"
   else (
     Printf.printf "CELLS: %d failed\n%!" !failures;
     exit 1)

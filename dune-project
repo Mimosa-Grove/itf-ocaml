@@ -1,6 +1,6 @@
 (lang dune 3.17)
 (name itf-ocaml)
-(version 0.1.0)
+(version 0.2.0)
 (generate_opam_files true)
 
 (package
@@ -11,6 +11,6 @@
  (depends (ocaml (>= 5.3)) dune (odoc :with-doc))
  (authors "Phill Clarke <phill@mimosadev.org>")
  (maintainers "Phill Clarke <phill@mimosadev.org>")
- (license "AGPL-3.0")
+ (license "AGPL-3.0-or-later")
  (homepage "https://github.com/Mimosa-Grove/itf-ocaml")
  (bug_reports "https://github.com/Mimosa-Grove/itf-ocaml/issues"))

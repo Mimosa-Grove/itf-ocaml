@@ -238,16 +238,24 @@ let record_read_validation () =
           in
           let decoded =
             match Json.parse bytes with
-            | Error error ->
+            | Json.Refused error ->
                 failwith
                   (Printf.sprintf "%s: writer bytes are not JSON at byte %d"
                      label error.offset)
-            | Ok tree -> (
+            | Json.Stopped visit ->
+                failwith
+                  (Printf.sprintf "%s: writer bytes parse stopped at %d" label
+                     visit.Json.count)
+            | Json.Completed tree -> (
                 match Reader.decode_value tree with
-                | Ok decoded -> decoded
-                | Error refusal ->
+                | Reader.Completed decoded -> decoded
+                | Reader.Refused refusal ->
                     failwith
-                      (label ^ " decode: " ^ Reader.kind_name refusal.kind))
+                      (label ^ " decode: " ^ Reader.kind_name refusal.kind)
+                | Reader.Stopped visit ->
+                    failwith
+                      (Printf.sprintf "%s: decode stopped at %d" label
+                         visit.Reader.count))
           in
           require (Value.equal value decoded) (label ^ " round-trip identity")
       | _ -> failwith (label ^ " built a non-record form"))
@@ -290,17 +298,20 @@ let record_shape_preserved () =
     | Error error -> failwith ("shape write: " ^ Value.kind_name error.kind)
   in
   require_string "canonical bytes"
-    {|{"s":{"#bigint":"1"},"e":{"#bigint":"0"},"c":[{"#bigint":"0"}]}|}
-    bytes;
+    {|{"s":{"#bigint":"1"},"e":{"#bigint":"0"},"c":[{"#bigint":"0"}]}|} bytes;
   let decoded =
     match Json.parse bytes with
-    | Error error ->
+    | Json.Refused error ->
         failwith (Printf.sprintf "parse refused at byte %d" error.offset)
-    | Ok tree -> (
+    | Json.Stopped visit ->
+        failwith (Printf.sprintf "parse stopped at %d" visit.Json.count)
+    | Json.Completed tree -> (
         match Reader.decode_value tree with
-        | Ok decoded -> decoded
-        | Error refusal ->
-            failwith ("decode refused: " ^ Reader.kind_name refusal.kind))
+        | Reader.Completed decoded -> decoded
+        | Reader.Refused refusal ->
+            failwith ("decode refused: " ^ Reader.kind_name refusal.kind)
+        | Reader.Stopped visit ->
+            failwith (Printf.sprintf "decode stopped at %d" visit.Reader.count))
   in
   require (Value.equal value decoded) "round-trip identity";
   "the in-shape-order s,e,c record constructs, writes and reads back identical"
@@ -333,13 +344,20 @@ let record_round_trip_identity () =
       in
       let decoded =
         match Json.parse bytes with
-        | Error error ->
+        | Json.Refused error ->
             failwith (Printf.sprintf "parse refused at byte %d" error.offset)
-        | Ok tree -> (
+        | Json.Stopped visit ->
+            failwith (Printf.sprintf "parse stopped at %d" visit.Json.count)
+        | Json.Completed tree -> (
             match Reader.decode_value tree with
-            | Ok decoded -> decoded
-            | Error refusal ->
-                failwith ("decode " ^ label ^ ": " ^ Reader.kind_name refusal.kind))
+            | Reader.Completed decoded -> decoded
+            | Reader.Refused refusal ->
+                failwith
+                  ("decode " ^ label ^ ": " ^ Reader.kind_name refusal.kind)
+            | Reader.Stopped visit ->
+                failwith
+                  (Printf.sprintf "decode %s stopped at %d" label
+                     visit.Reader.count))
       in
       require (Value.equal value decoded) ("round trip " ^ label))
     records;
@@ -432,8 +450,7 @@ let equality_variant_payload () =
     (not
        (Value.equal base
           (ok "record"
-             (Value.record
-                [ ("tag", Value.unit); ("value", Value.bool true) ]))))
+             (Value.record [ ("tag", Value.unit); ("value", Value.bool true) ]))))
     "a variant is not a record";
   "variant equality is tag plus payload identity"
 

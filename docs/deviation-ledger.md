@@ -12,10 +12,10 @@ ledger is closed: an entry outside this list is not a deviation for this library
 
 2. **A duplicate object member name is refused at every decoded depth.**
    Evidence: the parse cell `duplicates: three depths, order preserved` shows
-   that the parse stage retains duplicates, and the reader cells `value:
-   duplicate members at three depths` and `trace: duplicate members` show the
-   refusals. Reason: ADR-015 is silent on duplicates, and JSON text with a
-   duplicate name is still JSON. A value type cannot represent both values, so
+   that the parse stage retains duplicates. The reader cells `value: duplicate
+   members at three depths` and `trace: duplicate members` show the refusals.
+   Reason: ADR-015 is silent on duplicates, and JSON text with a duplicate name
+   is still JSON. A value type cannot represent both values, so
    the value stage refuses the input.
 
 3. **An empty `vars` array and an empty name inside `vars` are refused.**
@@ -37,13 +37,13 @@ ledger is closed: an entry outside this list is not a deviation for this library
    missing key makes the object a record, which the library forwards. Evidence:
    the reader cells `value: integer shape refusals` and `value: integer shape
    forwarding`. Reason: ADR-015 permits the object as a record. The library
-   preserves the exact three-key object as an ordered record and validates its
+   preserves the exact three-key object as an ordered record. It validates its
    structural contract, so a wrong member form is a format refusal with a name
    and a location.
 
 6. **The same structural refusal fires at every other position.** Evidence: the
    reader cells `value: integer shape refusals` and `value: integer shape
-   forwarding`, which run the same inputs at a non-`int` position and at a
+   forwarding`. They run the same inputs at a non-`int` position and at a
    record-typed position. Reason: the shape rule is type-blind. A structurally
    malformed exact three-key object is refused wherever the exact shape appears.
    The consumer assigns the class at its own position.
@@ -53,7 +53,7 @@ ledger is closed: an entry outside this list is not a deviation for this library
    non-string `tag` stays a record with an ordered field list. Evidence: the
    anchor integration cell `taxonomy: malformed variant position` and the
    library cell `value: variant and unit readings`. Reason: the library is
-   type-blind and keeps the field list, so the consumer can apply its own
+   type-blind and keeps the field list. The consumer can apply its own
    malformed-variant rule at a variant position and its type check elsewhere.
    The anchor consumer reads this recording and reports class 10 at a variant
    position and class 13 at any other non-record position.

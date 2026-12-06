@@ -1,1 +1,1 @@
-{"vars":["x"],"states":[{"x":{"#tup":[{"#set":[false,true]},{"#map":[[{"#bigint":"0"},{"#tup":[]}]]}]}}]}
+{"states":[{"x":{"#tup":[{"#set":[false,true]},{"#map":[[{"#bigint":"0"},{"#tup":[]}]]}]}}],"vars":["x"]}

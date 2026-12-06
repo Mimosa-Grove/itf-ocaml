@@ -24,9 +24,11 @@ type error_kind =
   | Duplicate_record_field
   | Record_hash_field
   | Ambiguous_record_shape
+  | Max_depth
+  | Cycle
 
 (* [text] is the offending input rendered as text: the integer text, the
-   rejected string, the duplicated field name, or the arity of a map entry
+   rejected string, the duplicated field name or the arity of a map entry
    that is not a pair. [offset] is present where the input supplies one. *)
 type error = { kind : error_kind; text : string; offset : int option }
 
@@ -38,6 +40,8 @@ let kind_name = function
   | Duplicate_record_field -> "duplicate record field"
   | Record_hash_field -> "record field starts with #"
   | Ambiguous_record_shape -> "ambiguous record shape"
+  | Max_depth -> "max-depth"
+  | Cycle -> "cycle"
 
 let is_digit byte = byte >= '0' && byte <= '9'
 
@@ -50,7 +54,7 @@ let is_grammar_text text =
   in
   length > start && digits start
 
-(* Canonical text: grammar, no leading zero except the single digit 0, and no
+(* Canonical text: grammar, no leading zero except the single digit 0 and no
    negative zero. The test is textual; no integer value is built. *)
 let is_canonical_text text =
   if not (is_grammar_text text) then false
@@ -152,7 +156,6 @@ let record fields =
    constructor as every other caller. A wire object that collides with another
    form is refused here; the reader reports the refusal at the object path. *)
 let record_read = record
-
 let variant tag value = Variant (tag, value)
 let unit = Unit
 let unserializable text = Unserializable text

@@ -248,6 +248,27 @@ let determinism_trace () =
     (digest (write_trace "nested" trace));
   "64 writes over one trace produce one digest"
 
+(* Object member order. The trace value, each state value and the extras
+   report sort their members by rendered form; two member orders of one
+   logical trace produce identical bytes. *)
+
+let object_member_order () =
+  let first =
+    {|{"vars":["x"],"states":[{"x":true,"#meta":{"index":0}}],"extra":1,"#meta":{"z":2},"loop":3,"params":[]}|}
+  in
+  let second =
+    {|{"params":[],"loop":3,"#meta":{"z":2},"extra":1,"states":[{"#meta":{"index":0},"x":true}],"vars":["x"]}|}
+  in
+  let expected =
+    {|{"#meta":{"z":2},"extra":1,"loop":3,"params":[],"states":[{"#meta":{"index":0},"x":true}],"vars":["x"]}|}
+  in
+  let bytes input = write_trace input (read_trace input input) in
+  require_string "sorted member order" expected (bytes first);
+  require_string "input order does not affect bytes" (bytes first)
+    (bytes second);
+  require_string "digest" (digest (bytes first)) (digest (bytes second));
+  "trace, state and extras members sort; two input orders agree"
+
 (* Sort rules. *)
 
 let set_sort_rule () =
@@ -318,10 +339,9 @@ let empty_forms () =
   let empty_trace =
     match Reader.make_trace ~vars:[] ~states:[] () with
     | Ok trace -> trace
-    | Error refusal ->
-        failwith ("empty trace: " ^ Reader.kind_name refusal.kind)
+    | Error refusal -> failwith ("empty trace: " ^ Reader.kind_name refusal.kind)
   in
-  require_string "empty trace" "{\"vars\":[],\"states\":[]}"
+  require_string "empty trace" "{\"states\":[],\"vars\":[]}"
     (ok "trace" (Writer.write_trace empty_trace));
   let no_states =
     match Reader.make_trace ~vars:[ "x" ] ~states:[] () with
@@ -329,7 +349,7 @@ let empty_forms () =
     | Error refusal ->
         failwith ("empty states: " ^ Reader.kind_name refusal.kind)
   in
-  require_string "empty states" "{\"vars\":[\"x\"],\"states\":[]}"
+  require_string "empty states" "{\"states\":[],\"vars\":[\"x\"]}"
     (ok "states" (Writer.write_trace no_states));
   "empty containers, empty vars array and empty states array"
 
@@ -368,6 +388,7 @@ let () =
   cell "determinism: map" determinism_map;
   cell "determinism: record order" determinism_record;
   cell "determinism: trace" determinism_trace;
+  cell "order: object members sort by rendered form" object_member_order;
   cell "sort: set rendered form" set_sort_rule;
   cell "sort: map rendered key then value" map_sort_rule;
   cell "refusal: non-canonical integer text" non_canonical_refusals;
@@ -376,7 +397,7 @@ let () =
   cell "shape: s, e, c order" shape_member_order;
   cell "edge: empty forms and empty trace" empty_forms;
   cell "round-trip: fixture corpus" round_trip_fixtures;
-  if !failures = 0 then Printf.printf "CELLS: 24 passed\n%!"
+  if !failures = 0 then Printf.printf "CELLS: 25 passed\n%!"
   else (
     Printf.printf "CELLS: %d failed\n%!" !failures;
     exit 1)

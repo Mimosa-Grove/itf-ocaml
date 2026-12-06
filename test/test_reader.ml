@@ -4,6 +4,7 @@
 
 module Reader = Itf.Reader
 module Value = Itf.Value
+module Writer = Itf.Writer
 module Json_ast = Itf.Json_ast
 
 let failures = ref 0
@@ -47,10 +48,12 @@ let require_string_list label expected actual =
 
 let parse_ok input =
   match Itf.Json.parse input with
-  | Ok tree -> tree
-  | Error error ->
+  | Itf.Json.Completed tree -> tree
+  | Itf.Json.Refused error ->
       failwith
         (Printf.sprintf "parse: unexpected refusal at byte %d" error.offset)
+  | Itf.Json.Stopped visit ->
+      failwith (Printf.sprintf "parse: unexpected stop at node %d" visit.count)
 
 let describe (refusal : Reader.refusal) =
   Printf.sprintf "%s at %s"
@@ -81,7 +84,8 @@ let require_text label expected refusal =
 let read_ok input =
   match Reader.read input with
   | Reader.Completed trace -> trace
-  | Reader.Refused refusal -> failwith ("unexpected refusal: " ^ describe refusal)
+  | Reader.Refused refusal ->
+      failwith ("unexpected refusal: " ^ describe refusal)
   | Reader.Stopped visit ->
       failwith
         (Printf.sprintf "unexpected stop at node %d (%s)" visit.Reader.count
@@ -95,14 +99,22 @@ let read_refused label input =
 
 let decode_ok label input =
   match Reader.decode_value (parse_ok input) with
-  | Ok value -> value
-  | Error refusal ->
+  | Reader.Completed value -> value
+  | Reader.Refused refusal ->
       failwith (label ^ ": unexpected refusal: " ^ describe refusal)
+  | Reader.Stopped visit ->
+      failwith
+        (Printf.sprintf "%s: unexpected stop at node %d" label
+           visit.Reader.count)
 
 let decode_refused label input =
   match Reader.decode_value (parse_ok input) with
-  | Error refusal -> refusal
-  | Ok _ -> failwith (label ^ ": expected a refusal")
+  | Reader.Refused refusal -> refusal
+  | Reader.Completed _ -> failwith (label ^ ": expected a refusal")
+  | Reader.Stopped visit ->
+      failwith
+        (Printf.sprintf "%s: expected a refusal, got a stop at node %d" label
+           visit.Reader.count)
 
 let form_name (value : Value.t) =
   match value with
@@ -222,18 +234,21 @@ let state_meta_cells () =
   require_class "meta class" (Some 6) refusal;
   let refusal =
     read_refused "index string"
-      {|{"vars":["x"],"states":[{"#meta":{"index":"0"}}]}|}
+      {|{"vars":["x"],"states":[{"#meta":{"index":"0"},"x":true}]}|}
   in
   require "index kind" (refusal.Reader.kind = Reader.State_meta);
   require_path "index path" "states/0/#meta/index" refusal;
   require_class "index class" (Some 6) refusal;
   let refusal =
     read_refused "index float"
-      {|{"vars":["x"],"states":[{"#meta":{"index":1.5}}]}|}
+      {|{"vars":["x"],"states":[{"#meta":{"index":1.5},"x":true}]}|}
   in
-  require "float kind" (refusal.Reader.kind = Reader.State_meta);
-  require_class "float class" (Some 6) refusal;
-  let trace = read_ok {|{"vars":["x"],"states":[{"#meta":{"note":1}}]}|} in
+  require "float kind" (refusal.Reader.kind = Reader.Non_decimal_integer_text);
+  require_path "float path" "states/0/#meta/index" refusal;
+  require_class "float class" None refusal;
+  let trace =
+    read_ok {|{"vars":["x"],"states":[{"#meta":{"note":1},"x":true}]}|}
+  in
   let state = List.hd trace.Reader.states in
   require "index absent" (state.Reader.index = None);
   "meta object and integer index"
@@ -242,9 +257,9 @@ let loop_cells () =
   let refusal =
     read_refused "float" {|{"vars":["x"],"states":[],"loop":1.5}|}
   in
-  require "float kind" (refusal.Reader.kind = Reader.Loop_shape);
+  require "float kind" (refusal.Reader.kind = Reader.Non_decimal_integer_text);
   require_path "float path" "loop" refusal;
-  require_class "float class" (Some 7) refusal;
+  require_class "float class" None refusal;
   let refusal =
     read_refused "string" {|{"vars":["x"],"states":[],"loop":"1"}|}
   in
@@ -288,7 +303,7 @@ let trace_meta_cells () =
   require "no meta" (trace.Reader.meta = None);
   let refusal =
     read_refused "trace meta first"
-      {|{"vars":["x"],"states":[{"#meta":true}],"#meta":[]}|}
+      {|{"vars":["x"],"states":[{"#meta":true,"x":true}],"#meta":[]}|}
   in
   require "precedence kind" (refusal.Reader.kind = Reader.Trace_shape);
   require_path "precedence path" "#meta" refusal;
@@ -446,6 +461,168 @@ let duplicates_value_cells () =
   require_path "deep path" "a/0/b" refusal;
   "three depths in the value decode"
 
+(* The duplicate walk's cost class. The cell measures one wide object decode
+   and prints the number; it asserts no timing. A quadratic scan and a linear
+   scan differ by orders of magnitude at this width. *)
+let perf_duplicate_scan () =
+  let members = 20000 in
+  let buffer = Buffer.create (members * 16) in
+  Buffer.add_char buffer '{';
+  for index = 0 to members - 1 do
+    if index > 0 then Buffer.add_char buffer ',';
+    Printf.bprintf buffer {|"k%d":true|} index
+  done;
+  Buffer.add_char buffer '}';
+  let tree = parse_ok (Buffer.contents buffer) in
+  let start = Unix.gettimeofday () in
+  (match Reader.decode_value tree with
+  | Reader.Completed _ -> ()
+  | Reader.Refused refusal ->
+      failwith ("unexpected refusal: " ^ describe refusal)
+  | Reader.Stopped visit ->
+      failwith (Printf.sprintf "unexpected stop at node %d" visit.Reader.count));
+  let seconds = Unix.gettimeofday () -. start in
+  Printf.sprintf "%d members, %.6f s" members seconds
+
+(* The depth bound on the read path. A node at depth 1024 is
+   refused; a node at depth 1023 is accepted. *)
+let nested_input depth = String.make depth '[' ^ "true" ^ String.make depth ']'
+
+let depth_bound_cells () =
+  let refusal = read_refused "1024 deep" (nested_input 1024) in
+  require "kind" (refusal.Reader.kind = Reader.Max_depth);
+  require_class "class" None refusal;
+  require "path" (refusal.Reader.path = None);
+  require "offset" (Option.is_some refusal.Reader.offset);
+  let tree = parse_ok (nested_input 1023) in
+  (match Reader.decode_value tree with
+  | Reader.Completed _ -> ()
+  | Reader.Refused refusal -> failwith ("1023 deep refused: " ^ describe refusal)
+  | Reader.Stopped visit ->
+      failwith
+        (Printf.sprintf "1023 deep stopped at node %d" visit.Reader.count));
+  let refusal = read_refused "20000 deep" (nested_input 20000) in
+  require "20000 kind" (refusal.Reader.kind = Reader.Max_depth);
+  let deep_tree =
+    match Itf.Json.parse ~max_depth:None (nested_input 1025) with
+    | Itf.Json.Completed tree -> tree
+    | Itf.Json.Refused _ -> failwith "unbounded parse refused"
+    | Itf.Json.Stopped visit ->
+        failwith (Printf.sprintf "unbounded parse stopped at %d" visit.count)
+  in
+  (match Reader.decode_value deep_tree with
+  | Reader.Refused refusal ->
+      require "decode kind" (refusal.Reader.kind = Reader.Max_depth)
+  | Reader.Completed _ -> failwith "1025 deep decoded under the default bound"
+  | Reader.Stopped visit ->
+      failwith (Printf.sprintf "1025 deep stopped at %d" visit.Reader.count));
+  (match Reader.decode_value ~max_depth:None deep_tree with
+  | Reader.Completed _ -> ()
+  | Reader.Refused refusal -> failwith ("opt-out refused: " ^ describe refusal)
+  | Reader.Stopped visit ->
+      failwith (Printf.sprintf "opt-out stopped at %d" visit.Reader.count));
+  "1024 refused, 1023 accepted, 20000 refused, opt-out accepts 1025"
+
+(* A container that repeats on the current path is a cycle. The
+   parsed tree type is public, so a cyclic tree is expressible and the reader
+   refuses it on the decode path. *)
+let cyclic_tree () =
+  let rec node =
+    {
+      Json_ast.offset = 0;
+      path = Json_ast.Origin;
+      node = Json_ast.Array [ node ];
+    }
+  in
+  node
+
+let cycle_cells () =
+  let refusal =
+    match Reader.decode_value (cyclic_tree ()) with
+    | Reader.Refused refusal -> refusal
+    | Reader.Completed _ -> failwith "cyclic tree decoded"
+    | Reader.Stopped visit ->
+        failwith (Printf.sprintf "cyclic tree stopped at %d" visit.Reader.count)
+  in
+  require "decode kind" (refusal.Reader.kind = Reader.Cycle);
+  require_class "decode class" None refusal;
+  (match Reader.decode_value ~max_depth:None (cyclic_tree ()) with
+  | Reader.Refused refusal ->
+      require "opt-out kind" (refusal.Reader.kind = Reader.Cycle)
+  | Reader.Completed _ -> failwith "opt-out accepted a cyclic tree"
+  | Reader.Stopped visit ->
+      failwith (Printf.sprintf "opt-out stopped at %d" visit.Reader.count));
+  let trace =
+    match
+      Reader.make_trace ~vars:[ "x" ] ~states:[] ~meta:(cyclic_tree ()) ()
+    with
+    | Ok trace -> trace
+    | Error refusal -> failwith ("trace refused: " ^ describe refusal)
+  in
+  (match Writer.write_trace trace with
+  | Error error -> require "write kind" (error.Value.kind = Value.Cycle)
+  | Ok _ -> failwith "cyclic meta written");
+  "decode and write refuse a cyclic tree"
+
+(* The depth bound on the write path, counted in value nesting. *)
+let rec nested_value depth =
+  if depth = 0 then Value.unit else Value.list [ nested_value (depth - 1) ]
+
+let write_depth_cells () =
+  (match Writer.write_value (nested_value 1024) with
+  | Error error -> require "kind" (error.Value.kind = Value.Max_depth)
+  | Ok _ -> failwith "1024-deep value written under the default bound");
+  (match Writer.write_value (nested_value 1023) with
+  | Ok _ -> ()
+  | Error error ->
+      failwith ("1023-deep write refused: " ^ Value.kind_name error.kind));
+  (match Writer.write_value ~max_depth:None (nested_value 1024) with
+  | Ok _ -> ()
+  | Error error ->
+      failwith ("opt-out write refused: " ^ Value.kind_name error.kind));
+  let state =
+    { Reader.meta = None; index = None; values = [ ("x", nested_value 1024) ] }
+  in
+  let trace =
+    match Reader.make_trace ~vars:[ "x" ] ~states:[ state ] () with
+    | Ok trace -> trace
+    | Error refusal -> failwith ("trace refused: " ^ describe refusal)
+  in
+  (match Writer.write_trace trace with
+  | Error error -> require "state kind" (error.Value.kind = Value.Max_depth)
+  | Ok _ -> failwith "deep state value written under the default bound");
+  "1024 refused, 1023 accepted, opt-out accepts 1024"
+
+(* The construction door validates the extras names the writer emits. A name
+   that repeats a reserved member, repeats another extras name or is not valid
+   UTF-8 would make the writer emit a document the reader refuses. *)
+let construction_extras_names () =
+  let true_node = parse_ok "true" in
+  let attempt extras =
+    match Reader.make_trace ~vars:[ "x" ] ~states:[] ~extras () with
+    | Ok _ -> None
+    | Error refusal -> Some refusal
+  in
+  (match attempt [ ("vars", true_node) ] with
+  | Some refusal ->
+      require "reserved kind" (refusal.Reader.kind = Reader.Trace_shape);
+      require "reserved path" (refusal.Reader.path = Some "vars")
+  | None -> failwith "a reserved extras name built a trace");
+  (match attempt [ ("e", true_node); ("e", true_node) ] with
+  | Some refusal ->
+      require "repeated kind" (refusal.Reader.kind = Reader.Trace_shape);
+      require "repeated path" (refusal.Reader.path = Some "e")
+  | None -> failwith "a repeated extras name built a trace");
+  (match attempt [ (String.make 1 (Char.chr 0xff), true_node) ] with
+  | Some refusal ->
+      require "utf8 kind" (refusal.Reader.kind = Reader.Invalid_utf8)
+  | None -> failwith "an invalid UTF-8 extras name built a trace");
+  (match attempt [ ("e", true_node) ] with
+  | None -> ()
+  | Some refusal ->
+      failwith ("a legal extras name was refused: " ^ describe refusal));
+  "reserved, repeated and non-UTF-8 names refused; a legal name builds"
+
 let parse_value_split () =
   let input = {|{"outside":{"a":true,"a":false},"kept":true}|} in
   let tree = parse_ok input in
@@ -475,8 +652,12 @@ let parse_value_split () =
     (List.map (fun (member : Json_ast.member) -> member.key) outside_members);
   let refusal =
     match Reader.decode_value outside with
-    | Error refusal -> refusal
-    | Ok _ -> failwith "decode: expected a refusal"
+    | Reader.Refused refusal -> refusal
+    | Reader.Completed _ -> failwith "decode: expected a refusal"
+    | Reader.Stopped visit ->
+        failwith
+          (Printf.sprintf "decode: expected a refusal, got a stop at node %d"
+             visit.Reader.count)
   in
   require "decode kind" (refusal.Reader.kind = Reader.Duplicate_member);
   require_path "decode path" "outside/a" refusal;
@@ -567,11 +748,15 @@ let variant_unit_cells () =
   (match
      Reader.decode_value (parse_ok {|{"tag":{"#bigint":"1"},"value":false}|})
    with
-  | Ok (Record fields) ->
+  | Reader.Completed (Record fields) ->
       require_string_list "record with non-string tag" [ "tag"; "value" ]
         (List.map fst fields)
-  | Ok value -> failwith ("expected a record, got " ^ form_name value)
-  | Error refusal -> failwith ("unexpected refusal: " ^ describe refusal));
+  | Reader.Completed value ->
+      failwith ("expected a record, got " ^ form_name value)
+  | Reader.Refused refusal ->
+      failwith ("unexpected refusal: " ^ describe refusal)
+  | Reader.Stopped visit ->
+      failwith (Printf.sprintf "unexpected stop at node %d" visit.Reader.count));
   let fields =
     record_fields
       (decode_ok "non-string tag record" {|{"tag":true,"value":false}|})
@@ -659,6 +844,61 @@ let byte_input_cells () =
   require "syntax offset" (Option.is_some refusal.Reader.offset);
   "UTF-8 preserved, parse refusals located"
 
+(* IVF-002: a state must cover every declared variable. *)
+let state_omits_declared () =
+  let input = {|{"vars":["count"],"states":[{"#meta":{"index":0}}]}|} in
+  let refusal = read_refused "state omits a declared variable" input in
+  require "kind" (refusal.Reader.kind = Reader.Trace_shape);
+  require_class "class" (Some 2) refusal;
+  require_path "path" "states/0/count" refusal;
+  "a state that omits a declared variable is a trace-shape refusal"
+
+(* IVF-003: the wire-form integers carry canonical decimal text. A
+   non-canonical lexeme and a non-decimal lexeme are class-free text refusals. *)
+let wire_form_text () =
+  let refusal =
+    read_refused "loop -0" {|{"vars":["x"],"states":[],"loop":-0}|}
+  in
+  require "loop -0 kind"
+    (refusal.Reader.kind = Reader.Non_canonical_integer_text);
+  require_class "loop -0 class" None refusal;
+  require_path "loop -0 path" "loop" refusal;
+  let refusal =
+    read_refused "index -0"
+      {|{"vars":["x"],"states":[{"#meta":{"index":-0},"x":true}]}|}
+  in
+  require "index -0 kind"
+    (refusal.Reader.kind = Reader.Non_canonical_integer_text);
+  require_class "index -0 class" None refusal;
+  require_path "index -0 path" "states/0/#meta/index" refusal;
+  let refusal =
+    read_refused "loop non-decimal" {|{"vars":["x"],"states":[],"loop":1.5}|}
+  in
+  require "loop non-decimal kind"
+    (refusal.Reader.kind = Reader.Non_decimal_integer_text);
+  require_class "loop non-decimal class" None refusal;
+  require_path "loop non-decimal path" "loop" refusal;
+  let refusal =
+    read_refused "index non-decimal"
+      {|{"vars":["x"],"states":[{"#meta":{"index":1.5},"x":true}]}|}
+  in
+  require "index non-decimal kind"
+    (refusal.Reader.kind = Reader.Non_decimal_integer_text);
+  require_class "index non-decimal class" None refusal;
+  require_path "index non-decimal path" "states/0/#meta/index" refusal;
+  "wire-form integers are canonical decimal text, class-free"
+
+(* IVF-004: a member text defect is reported before a structural defect. *)
+let shape_text_before_structural () =
+  let input =
+    {|{"vars":["x"],"states":[{"x":{"s":true,"e":{"#bigint":"12a"},"c":[]}}]}|}
+  in
+  let refusal = read_refused "both defects" input in
+  require "kind" (refusal.Reader.kind = Reader.Non_decimal_integer_text);
+  require_path "path" "states/0/x/e" refusal;
+  require_class "class" None refusal;
+  "a member text defect is reported before the structural refusal"
+
 let () =
   cell "trace: every member carried" full_trace;
   cell "trace: top level object" trace_not_object;
@@ -676,6 +916,11 @@ let () =
   cell "value: set, tuple and map shapes" array_form_cells;
   cell "value: integer text" integer_text_cells;
   cell "value: duplicate members at three depths" duplicates_value_cells;
+  cell "perf: duplicate scan over a wide record" perf_duplicate_scan;
+  cell "depth: 1024 refused and 1023 accepted" depth_bound_cells;
+  cell "cycle: repeated container refused" cycle_cells;
+  cell "write depth: 1024 refused and 1023 accepted" write_depth_cells;
+  cell "construction: extras names refused" construction_extras_names;
   cell "value: decode a subtree after parse" parse_value_split;
   cell "value: integer shape reads as a record" integer_shape_cells;
   cell "value: integer shape refusals" integer_shape_refusals;
@@ -683,8 +928,12 @@ let () =
   cell "value: variant and unit readings" variant_unit_cells;
   cell "value: unserializable" unserializable_cells;
   cell "refusals: class map" class_map_cells;
+  cell "trace: state covers every declared variable" state_omits_declared;
+  cell "trace: wire-form integer text" wire_form_text;
+  cell "value: shape text precedes the structural verdict"
+    shape_text_before_structural;
   cell "input: UTF-8 and JSON syntax" byte_input_cells;
-  if !failures = 0 then Printf.printf "CELLS: 24 passed\n%!"
+  if !failures = 0 then Printf.printf "CELLS: 32 passed\n%!"
   else (
     Printf.printf "CELLS: %d failed\n%!" !failures;
     exit 1)

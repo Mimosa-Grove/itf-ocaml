@@ -64,4 +64,26 @@ else
   exit 1
 fi
 
+if "${DUNE[@]}" exec bench/bench_decode.exe -- --self-check; then
+  echo "PASS bench methodology: cold run visible and excluded"
+else
+  echo "FAIL bench methodology: cold run visible and excluded"
+  echo "RESULT: fail"
+  exit 1
+fi
+
+# The corpus binding runs when a corpus checkout is named. The marker and the
+# counts lines are the proof; a skip is not a pass.
+if [ -n "${ITF_CORPUS_ROOT:-}" ]; then
+  if "${DUNE[@]}" exec test/test_corpus.exe -- "$ITF_CORPUS_ROOT"; then
+    echo "PASS corpus binding"
+  else
+    echo "FAIL corpus binding"
+    echo "RESULT: fail"
+    exit 1
+  fi
+else
+  echo "SKIP corpus binding: ITF_CORPUS_ROOT unset"
+fi
+
 echo "RESULT: pass"

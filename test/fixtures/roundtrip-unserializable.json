@@ -1,1 +1,1 @@
-{"vars":["x"],"states":[{"x":{"#unserializable":"cannot serialise"}}]}
+{"states":[{"x":{"#unserializable":"cannot serialise"}}],"vars":["x"]}

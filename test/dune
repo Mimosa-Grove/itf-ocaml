@@ -8,7 +8,7 @@
 
 (test
  (name test_reader)
- (libraries itf))
+ (libraries itf unix))
 
 (test
  (name test_budget)
@@ -19,3 +19,7 @@
  (libraries itf)
  (deps
   (glob_files fixtures/*.json)))
+
+(executable
+ (name test_corpus)
+ (libraries itf unix))

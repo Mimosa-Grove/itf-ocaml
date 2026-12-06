@@ -1,20 +1,24 @@
-// itf-ocaml value forms. Read fidelity for ADR-015's expression forms.
-// Contract: the value forms, the class allocation and the unit and null
-// readings. AGPL-3.0-or-later.
+// Family value forms. The eleven ITF value forms, the four depth-universal
+// shape rules and the reader and writer reachability split. Contract:
+// the value-form rules, the refusal classes and the no-class allocation.
+// AGPL-3.0-or-later.
 //
 // The model is a finite descriptor of one decoded node. A node carries the
 // observable facts the library's value decoder reads: its JSON kind, its
-// member count, its hash constructor, and the shapes of the values that
+// member count, its hash constructor and the shapes of the values that
 // matter. The spec states the accept/refuse decision and the form each
 // accepted node carries. Tree depth, byte text and paths are other files.
+//
+// The record form's value carries its field order in an ordered field list
+// (the boundary rules); this module classifies the form and does not model the
+// value's members, so the order predicates live in `boundary.qnt` (source
+// order) and `writer_determinism.qnt` (insertion order).
 module itfValueForms {
 
-  // ADR-015's eleven expression forms as the library reads them. Ten of the
+  // The eleven ITF value forms as the library reads them. Ten of the
   // eleven map to one constructor each; the uninterpreted-type form is the
   // JSON string, which the library reads as FStr. The eleventh member, FUnit,
-  // is the exact one-key {"tag":"UNIT"} object read as a unit value, the
-  // library's one accommodation against ADR-015's eleven forms. The value type
-  // has no null constructor.
+  // is the unit accommodation. The value type has no null constructor.
   type Form =
     | FBool
     | FStr
@@ -40,10 +44,14 @@ module itfValueForms {
     | RBadTupShape
     | RBadMapShape
     | RBigIntNotString
+    | RUnserializableShape
 
-  // A single decoded value node draws only the two classed refusals this file
-  // models: class 9 for the hash discipline and class 10 for the value forms.
-  // The trace and state shape classes belong to `trace_structure.qnt`.
+  // The class a library refusal reports. The format-level classes follow the
+  // family allocation: class 9 for the hash discipline and class 10 for
+  // the value-form shapes. The null refusal, the non-decimal text refusal and
+  // the `#unserializable` shape refusal are class-free: the allocation assigns
+  // the `#unserializable` shape no class. The consumer's declared type decides
+  // the rest.
   type ClassNo = C9 | C10 | NoClass
 
   type NodeKind = NBool | NString | NNumber | NNull | NList | NObject
@@ -206,8 +214,25 @@ module itfValueForms {
     recordHashField: hashField,
   }
 
-  // The class a library refusal reports. The consumer-assigned refusals
-  // (the null value and the non-decimal text) carry no class number.
+  // A one-member object whose tag is a string but not UNIT: a record by
+  // the boundary clause ("A one-member object whose `tag` is not `UNIT` stays a
+  // record"), and the shape the unit claim's boundary needs in the pool.
+  pure def tagOnlyNode: Node = {
+    kind: NObject,
+    members: 1,
+    hashKeys: 0,
+    hashKey: HNone,
+    hashValueIsArray: false,
+    hashValueIsString: false,
+    mapEntriesArePairs: false,
+    tagIsString: true,
+    exactTagValue: false,
+    exactUnitTag: false,
+    recordHashField: false,
+  }
+
+  // The class a library refusal reports. The `#unserializable` shape carries
+  // no class: the family allocation has no row for it.
   pure def classOf(r: Refusal): ClassNo =
     if (r == RHashUnknown) C9
     else if (r == RHashMulti) C9
@@ -220,8 +245,11 @@ module itfValueForms {
     else NoClass
 
   // The single value-decode refusal for a node, or RNone when the node is
-  // accepted. The value-form rules run before any structural shape check,
-  // so the order here is the contract's order.
+  // accepted. The shape-selection procedure is the shipped contract's ordered set of
+  // syntactic attempts (the value-form clause): null, bare number, the hash shape,
+  // then the constructor dispatch, then the shape and record readings. The
+  // order settles the overlap cases, so a `#bigint` object with a second
+  // member is the hash-shape refusal before any member-form check applies.
   pure def refusalOf(n: Node): Refusal =
     if (n.kind == NNull) RNullValue
     else if (n.kind == NNumber) RBareNumber
@@ -231,6 +259,7 @@ module itfValueForms {
     else if (n.hashKey == HUnknown) RHashUnknown
     else if (n.hashKey == HNone and n.recordHashField) RRecordHashField
     else if (n.hashKey == HBigint and not(n.hashValueIsString)) RBigIntNotString
+    else if (n.hashKey == HUnserializable and not(n.hashValueIsString)) RUnserializableShape
     else if (n.hashKey == HSet and not(n.hashValueIsArray)) RBadSetShape
     else if (n.hashKey == HTup and not(n.hashValueIsArray)) RBadTupShape
     else if (n.hashKey == HMap and not(n.hashValueIsArray and n.mapEntriesArePairs))
@@ -238,6 +267,27 @@ module itfValueForms {
     else RNone
 
   pure def accepted(n: Node): bool = refusalOf(n) == RNone
+
+  // The region a value sits in on the read path. ValuePosition is an
+  // expression position, the value of a `vars` name at every depth
+  // (the value-form clause). The three carried regions are the trace `#meta`
+  // content, an extra top-level member's value and a non-vars state member;
+  // the reader decodes those regions and the value-form rules do not apply
+  // there. The names agree with the writer module's region dimension.
+  type Region = ValuePosition | TraceMeta | TopExtra | StateExtra
+
+  pure def CarriedRegions: Set[Region] = Set(TraceMeta, TopExtra, StateExtra)
+
+  // The reader half of the value-form domain rule (the value-form clause): the
+  // value-form refusal applies at an expression position and nowhere else.
+  // In the three carried regions the reader reads decoded JSON, so the same
+  // node draws no value-form refusal there. A consumer
+  // that applied `refusalOf` to a `#meta` node would refuse a bare number
+  // or a null in a carried region; this function is the region-relative
+  // law, the reader-side sibling of the writer's `writableValue`.
+  pure def readerRefusalOf(n: Node, r: Region): Refusal =
+    if (r.in(CarriedRegions)) RNone
+    else refusalOf(n)
 
   // The form an accepted node carries. A variant needs exactly the two keys
   // tag/value with a string tag; a two-key object with a non-string tag
@@ -288,11 +338,12 @@ module itfValueForms {
     mapNode(false),
     mapNonArrayNode,
     hashNode(HUnserializable, 1, false, true),
+    hashNode(HUnserializable, 1, false, false),
     hashNode(HUnknown, 1, false, true),
-    hashNode(HBigint, 2, false, true),
     variantNode(true),
     variantNode(false),
     variantExtraNode,
+    tagOnlyNode,
     unitNode(1),
     unitNode(2),
     recordNode(false),
@@ -313,7 +364,8 @@ module itfValueForms {
 
   action step = any { visit }
 
-  // I-NO-NULL: a bare null is never an accepted value.
+  // I-NO-NULL: a bare null is never an accepted value, and the refusal is
+  // class-free (the no-class rule).
   val i_no_null = Pool.forall(n =>
     implies(n.kind == NNull, refusalOf(n) == RNullValue))
 
@@ -343,16 +395,56 @@ module itfValueForms {
       refusalOf(n).in(Set(RHashUnknown, RHashMulti, RHashBesideMember, RRecordHashField)),
       classOf(refusalOf(n)) == C9))
 
-  // I-SHAPE-CLASS: the value-form shape refusals report class 10.
+  // I-SHAPE-CLASS: the bare-number and container-shape refusals report
+  // class 10. The `#unserializable` shape sits outside the set: the adopted
+  // the family allocation assigns it no class.
   val i_shape_class = Pool.forall(n =>
     implies(
       refusalOf(n).in(Set(RBareNumber, RBadSetShape, RBadTupShape, RBadMapShape)),
       classOf(refusalOf(n)) == C10))
 
-  // I-BIGINT-TEXT-NO-CLASS: a non-string bigint value is the separate
-  // non-decimal text refusal, and it carries no class number.
-  val i_bigint_text_no_class = Pool.forall(n =>
-    implies(refusalOf(n) == RBigIntNotString, classOf(refusalOf(n)) == NoClass))
+  // I-CLASS-FREE: the null refusal, the non-decimal text refusal and the
+  // `#unserializable` shape refusal carry no class number, and all three are
+  // produced by the pool. The first clause is the state-anchored restatement,
+  // the pool clauses are the coverage half.
+  val i_class_free = and {
+    implies(
+      refusalOf(node).in(Set(RNullValue, RBigIntNotString, RUnserializableShape)),
+      classOf(refusalOf(node)) == NoClass),
+    Pool.forall(n =>
+      implies(
+        refusalOf(n).in(Set(RNullValue, RBigIntNotString, RUnserializableShape)),
+        classOf(refusalOf(n)) == NoClass)),
+    Pool.exists(n => refusalOf(n) == RNullValue),
+    Pool.exists(n => refusalOf(n) == RBigIntNotString),
+    Pool.exists(n => refusalOf(n) == RUnserializableShape),
+  }
+
+  // I-BIGINT-TEXT: a `#bigint` member whose value is not a JSON string is the
+  // non-decimal integer text refusal, not a value-form refusal.
+  val i_bigint_text = Pool.forall(n =>
+    implies(refusalOf(n) == RBigIntNotString, and {
+      n.hashKey == HBigint,
+      not(n.hashValueIsString),
+    }))
+
+  // I-UNSERIALIZABLE-SHAPE: a `#unserializable` member whose value is not a
+  // JSON string matches no accepted form and is the `#unserializable` shape
+  // refusal. The string-valued member is accepted.
+  val i_unserializable_shape = and {
+    implies(
+      and { node.hashKey == HUnserializable, not(node.hashValueIsString) },
+      refusalOf(node) == RUnserializableShape),
+    Pool.forall(n =>
+      implies(
+        and { n.hashKey == HUnserializable, not(n.hashValueIsString) },
+        refusalOf(n) == RUnserializableShape)),
+    Pool.forall(n =>
+      implies(
+        and { n.hashKey == HUnserializable, n.hashValueIsString },
+        and { accepted(n), formOf(n) == FUnserializable })),
+    Pool.exists(n => refusalOf(n) == RUnserializableShape),
+  }
 
   // I-VARIANT-TAG: a two-key tag/value object is a variant only when its
   // tag is a JSON string; otherwise it stays a record.
@@ -373,9 +465,30 @@ module itfValueForms {
   val i_unit_exact = Pool.forall(n =>
     implies(formOf(n) == FUnit, and { n.exactUnitTag, n.members == 1 }))
 
-  // I-UNSERIALIZABLE: the form has its own constructor, never a record.
-  val i_unserializable = Pool.forall(n =>
+  // I-UNSERIALIZABLE-FORM: the form has its own constructor, never a record.
+  val i_unserializable_form = Pool.forall(n =>
     implies(n.hashKey == HUnserializable, formOf(n) == FUnserializable))
+
+  // I-READABLE-VALUE-REGION: the reader half of the value-form domain rule,
+  // one clause per direction (the value-form clause): the same bare number and the
+  // same null draw their refusals at an expression position and draw none
+  // in the three carried regions. The state clauses read the walked node;
+  // the pool clauses carry the coverage half; the concrete clauses pin the
+  // two named nodes in all four regions.
+  val i_readable_value_region = and {
+    readerRefusalOf(node, ValuePosition) == refusalOf(node),
+    CarriedRegions.forall(r => readerRefusalOf(node, r) == RNone),
+    Pool.forall(n => readerRefusalOf(n, ValuePosition) == refusalOf(n)),
+    Pool.forall(n => CarriedRegions.forall(r => readerRefusalOf(n, r) == RNone)),
+    readerRefusalOf(plain(NNumber), ValuePosition) == RBareNumber,
+    readerRefusalOf(plain(NNull), ValuePosition) == RNullValue,
+    readerRefusalOf(plain(NNumber), TraceMeta) == RNone,
+    readerRefusalOf(plain(NNumber), TopExtra) == RNone,
+    readerRefusalOf(plain(NNumber), StateExtra) == RNone,
+    readerRefusalOf(plain(NNull), TraceMeta) == RNone,
+    readerRefusalOf(plain(NNull), TopExtra) == RNone,
+    readerRefusalOf(plain(NNull), StateExtra) == RNone,
+  }
 
   // Contract runs: each pins one documented cell.
   run r_bool = init.then(all { node' = plain(NBool) }).expect(formOf(node) == FBool)
@@ -389,7 +502,8 @@ module itfValueForms {
   run r_tup_not_array = init.then(all { node' = hashNode(HTup, 1, false, false) }).expect(refusalOf(node) == RBadTupShape)
   run r_map_not_pairs = init.then(all { node' = mapNode(false) }).expect(refusalOf(node) == RBadMapShape)
   run r_map_not_array = init.then(all { node' = mapNonArrayNode }).expect(refusalOf(node) == RBadMapShape)
-  run r_unserializable = init.then(all { node' = hashNode(HUnserializable, 1, false, true) }).expect(formOf(node) == FUnserializable)
+  run r_unserializable_ok = init.then(all { node' = hashNode(HUnserializable, 1, false, true) }).expect(formOf(node) == FUnserializable)
+  run r_unserializable_non_string = init.then(all { node' = hashNode(HUnserializable, 1, false, false) }).expect(refusalOf(node) == RUnserializableShape)
   run r_variant_ok = init.then(all { node' = variantNode(true) }).expect(formOf(node) == FVariant)
   run r_variant_bad_tag_is_record = init.then(all { node' = variantNode(false) }).expect(formOf(node) == FRecord)
   run r_variant_extra_member_is_record = init.then(all { node' = variantExtraNode }).expect(formOf(node) == FRecord)
@@ -399,4 +513,18 @@ module itfValueForms {
   run r_two_hash_keys = init.then(all { node' = multiHashNode }).expect(refusalOf(node) == RHashMulti)
   run r_hash_beside_member = init.then(all { node' = hashNode(HBigint, 2, false, true) }).expect(refusalOf(node) == RHashBesideMember)
   run r_record_hash_field = init.then(all { node' = recordNode(true) }).expect(refusalOf(node) == RRecordHashField)
+  run r_tag_only_record = init.then(all { node' = tagOnlyNode }).expect(formOf(node) == FRecord)
+  // The reader region rule's two directions: the same bare number and a
+  // null sit in the three carried regions with no refusal, and the same
+  // nodes draw their refusals at an expression position.
+  run r_reader_carried_none = init.then(all { node' = plain(NNumber) }).expect(and {
+    CarriedRegions.forall(r => readerRefusalOf(node, r) == RNone),
+    readerRefusalOf(plain(NNull), TraceMeta) == RNone,
+    readerRefusalOf(plain(NNull), TopExtra) == RNone,
+    readerRefusalOf(plain(NNull), StateExtra) == RNone,
+  })
+  run r_reader_expression_refused = init.then(all { node' = plain(NNumber) }).expect(and {
+    readerRefusalOf(node, ValuePosition) == RBareNumber,
+    readerRefusalOf(plain(NNull), ValuePosition) == RNullValue,
+  })
 }

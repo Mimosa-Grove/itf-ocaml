@@ -18,6 +18,12 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v4
 
+      - name: Check out the corpus
+        run: |
+          git clone --depth 1 --branch v0.2.0 \
+            https://github.com/Mimosa-Grove/quint-checktrace.git ci-corpus
+          test "$(git -C ci-corpus rev-parse HEAD)" = "b97f0ed1cc4b96cdf1c001efabd5f3a2df71db58"
+
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
         with:
@@ -46,7 +52,7 @@ jobs:
         run: opam exec -- dune build @install
 
       - name: Run the test suite
-        run: opam exec -- ./run_tests.sh
+        run: ITF_CORPUS_ROOT="$PWD/ci-corpus" opam exec -- ./run_tests.sh
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -63,6 +69,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+
+      - name: Assert the Java version
+        run: java -version 2>&1 | grep -q 'version "21\.'
 
       - name: Run the specification gate
         run: opam exec -- ./scripts/spec-gate.sh

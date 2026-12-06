@@ -38,12 +38,16 @@ steps:
       opam install --yes dune.3.17.2 quint-audit
       test "$(dune --version)" = "3.17.2"
       test "$(ocamlopt -version)" = "5.3.0"
+      java -version 2>&1 | grep -q 'version "21\.'
+      git clone --depth 1 --branch v0.2.0 \
+        https://github.com/Mimosa-Grove/quint-checktrace.git ci-corpus
+      test "$(git -C ci-corpus rev-parse HEAD)" = "b97f0ed1cc4b96cdf1c001efabd5f3a2df71db58"
 
   - name: "Build, test and specification gate"
     command: |
       set -eu
       eval "$(opam env --switch=5.3.0 --set-switch)"
       dune build
-      ./run_tests.sh
+      ITF_CORPUS_ROOT="$PWD/ci-corpus" ./run_tests.sh
       dune build @install
       ./scripts/spec-gate.sh

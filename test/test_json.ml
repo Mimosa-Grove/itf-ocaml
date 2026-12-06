@@ -4,7 +4,6 @@
 
 open Itf
 open Json_ast
-
 module _ = Itf.Value
 module _ = Itf.Reader
 module _ = Itf.Writer
@@ -13,16 +12,16 @@ let failures = ref 0
 
 let cell name f =
   match
-    (try Ok (f ())
-     with Failure message -> Error message
-        | exn -> Error (Printexc.to_string exn))
+    try Ok (f ()) with
+    | Failure message -> Error message
+    | exn -> Error (Printexc.to_string exn)
   with
   | Ok detail ->
-    if detail = "" then Printf.printf "PASS %s\n%!" name
-    else Printf.printf "PASS %s: %s\n%!" name detail
+      if detail = "" then Printf.printf "PASS %s\n%!" name
+      else Printf.printf "PASS %s: %s\n%!" name detail
   | Error message ->
-    incr failures;
-    Printf.printf "FAIL %s: %s\n%!" name message
+      incr failures;
+      Printf.printf "FAIL %s: %s\n%!" name message
 
 let require condition message = if not condition then failwith message
 
@@ -44,6 +43,7 @@ let kind_name (kind : Json.error_kind) =
   | Json.Invalid_number -> "invalid_number"
   | Json.Trailing_data -> "trailing_data"
   | Json.Empty_document -> "empty_document"
+  | Json.Max_depth -> "max_depth"
 
 let require_kind label expected actual =
   if expected <> actual then
@@ -53,16 +53,21 @@ let require_kind label expected actual =
 
 let parse_ok input =
   match Json.parse input with
-  | Ok tree -> tree
-  | Error error ->
-    failwith
-      (Printf.sprintf "unexpected refusal %s at byte %d" (kind_name error.kind)
-         error.offset)
+  | Json.Completed tree -> tree
+  | Json.Refused error ->
+      failwith
+        (Printf.sprintf "unexpected refusal %s at byte %d"
+           (kind_name error.kind) error.offset)
+  | Json.Stopped visit ->
+      failwith (Printf.sprintf "unexpected stop at node %d" visit.count)
 
 let parse_error input =
   match Json.parse input with
-  | Error error -> error
-  | Ok _ -> failwith "expected a refusal"
+  | Json.Refused error -> error
+  | Json.Completed _ -> failwith "expected a refusal"
+  | Json.Stopped visit ->
+      failwith
+        (Printf.sprintf "expected a refusal, got a stop at node %d" visit.count)
 
 let object_members = function
   | { node = Object members; _ } -> members
@@ -87,7 +92,8 @@ let member key tree =
   | Some member -> member
   | None -> failwith (Printf.sprintf "missing member %S" key)
 
-let member_names tree = List.map (fun member -> member.key) (object_members tree)
+let member_names tree =
+  List.map (fun member -> member.key) (object_members tree)
 
 let numbers tree =
   List.filter_map
@@ -188,7 +194,8 @@ let utf8_acceptance () =
   let tree = parse_ok "\"café ◆ ⋄\"" in
   require_string "decoded text" "café ◆ ⋄" (string_value tree);
   let tree = parse_ok {|{"name":"Jérôme","symbol":"◆"}|} in
-  require_string "nested text" "Jérôme" (string_value (member "name" tree).value);
+  require_string "nested text" "Jérôme"
+    (string_value (member "name" tree).value);
   "multi-byte content accepted"
 
 let utf8_refusal () =
@@ -229,9 +236,7 @@ let string_escapes () =
   "short, unicode and control escapes"
 
 let parse_only_entry () =
-  let input =
-    {|{"dup":1,"dup":2,"n":123456789012345678901234567890}|}
-  in
+  let input = {|{"dup":1,"dup":2,"n":123456789012345678901234567890}|} in
   let tree = parse_ok input in
   require_string "members" "dup,dup,n" (String.concat "," (member_names tree));
   require_string "values" "1,2,123456789012345678901234567890"

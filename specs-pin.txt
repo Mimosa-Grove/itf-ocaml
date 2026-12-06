@@ -1,0 +1,14 @@
+# itf-ocaml specification-set pin.
+# The digest follows the corpus digest construction: per-file sha256sum lines
+# ("<sha256>  <name>"), byte-sorted as whole lines, one SHA-256 over that
+# text with a trailing newline. A moved file is a refusal that names the file.
+# The corpus state the binding was verified against is recorded in
+# docs/corpus-binding.md.
+digest 12d611f7f0623ed9e438b6976886c12e4d6e5a16eb6d33fdf26daed6f6d7055e
+6de1f0e903698d51db70a6bdbfd1c0a5010d79f3b1f7c66d960e79289649d0ab  boundary.qnt
+262120854eac8eca17aa1ebbdbc561d17e580bae3d7cf4b83d31d7e56d498e15  budget.qnt
+222d44bb6837cdd04fc66bfdfba98a9d7b370602e2a8b2e69ef59fc968d80f51  integer_text.qnt
+6c2ad6d320b10d10cf58a8a7a57c9ecac74d760250c07e99ac8463035084d302  reader_refusals.qnt
+018108269d6168f7108b1816a4e1c6da033e7e27b24774bbe92849a6f2af1a87  trace_structure.qnt
+b57d35564f1a529f746d7f1d02c1ac00c0168e084b0579c8a457e70a81f03143  value_forms.qnt
+6b86ac7e39f91abb5ba413f3e06be820717aa273ae7b97363371e8be5fd3a8cc  writer_determinism.qnt
