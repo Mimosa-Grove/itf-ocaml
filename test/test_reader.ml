@@ -762,10 +762,13 @@ let variant_unit_cells () =
       (decode_ok "non-string tag record" {|{"tag":true,"value":false}|})
   in
   require_string_list "record fields" [ "tag"; "value" ] (List.map fst fields);
-  let refusal = decode_refused "tag alone" {|{"tag":"x"}|} in
-  require "tag alone kind" (refusal.Reader.kind = Reader.Ambiguous_record_shape);
-  require_path "tag alone path" "" refusal;
-  require_class "tag alone class" None refusal;
+  let fields = record_fields (decode_ok "tag alone string" {|{"tag":"x"}|}) in
+  require_string_list "tag alone string fields" [ "tag" ] (List.map fst fields);
+  let fields = record_fields (decode_ok "tag alone bool" {|{"tag":true}|}) in
+  require_string_list "tag alone bool fields" [ "tag" ] (List.map fst fields);
+  (match List.assoc "tag" fields with
+  | Bool true -> ()
+  | _ -> failwith "tag alone bool value");
   let fields =
     record_fields (decode_ok "unit with extra" {|{"tag":"UNIT","x":true}|})
   in
@@ -773,7 +776,42 @@ let variant_unit_cells () =
   let refusal = decode_refused "null payload" {|{"tag":"v","value":null}|} in
   require "null payload kind" (refusal.Reader.kind = Reader.Null_value);
   require_path "null payload path" "value" refusal;
-  "variant for string tags, unit for the one-key form"
+  "variant for string tags, unit for the exact UNIT object, record for any other tag object"
+
+(* A one-member tag object whose value is not the string UNIT stays a record
+   (specs/value_forms.qnt line 218; specs/boundary.qnt lines 458 to 464). The
+   Janet member accepts the same shape, so the read and the round trip agree.
+   Cell input: the B2 F-1 document. *)
+let record_tag_only_round_trip () =
+  let input = {|{"vars":["x"],"states":[{"x":{"tag":true}}]}|} in
+  let trace = read_ok input in
+  (match trace.Reader.states with
+  | [ { Reader.values = [ ("x", Record fields) ]; _ } ] -> (
+      require_string_list "F-1 fields" [ "tag" ] (List.map fst fields);
+      match List.assoc "tag" fields with
+      | Bool true -> ()
+      | _ -> failwith "F-1 tag value")
+  | _ -> failwith "F-1 state shape");
+  let write trace =
+    match Writer.write_trace trace with
+    | Ok text -> text
+    | Error error ->
+        failwith ("write refused: " ^ Value.kind_name error.Value.kind)
+  in
+  let bytes = write trace in
+  let reread = read_ok bytes in
+  require_string "first write" {|{"states":[{"x":{"tag":true}}],"vars":["x"]}|}
+    bytes;
+  require "round-trip stability" (write reread = bytes);
+  let string_input = {|{"vars":["x"],"states":[{"x":{"tag":"x"}}]}|} in
+  let string_trace = read_ok string_input in
+  (match string_trace.Reader.states with
+  | [ { Reader.values = [ ("x", Record [ ("tag", String "x") ]) ]; _ } ] -> ()
+  | _ -> failwith "string tag record");
+  let string_bytes = write string_trace in
+  require "string tag round-trip"
+    (write (read_ok string_bytes) = string_bytes);
+  "one-member tag objects with a non-UNIT value read as records and round-trip"
 
 let unserializable_cells () =
   let refusal = decode_refused "non-string" {|{"#unserializable":5}|} in
@@ -926,6 +964,7 @@ let () =
   cell "value: integer shape refusals" integer_shape_refusals;
   cell "value: integer shape forwarding" integer_shape_forwarding;
   cell "value: variant and unit readings" variant_unit_cells;
+  cell "value: one-member tag objects stay records" record_tag_only_round_trip;
   cell "value: unserializable" unserializable_cells;
   cell "refusals: class map" class_map_cells;
   cell "trace: state covers every declared variable" state_omits_declared;
@@ -933,7 +972,7 @@ let () =
   cell "value: shape text precedes the structural verdict"
     shape_text_before_structural;
   cell "input: UTF-8 and JSON syntax" byte_input_cells;
-  if !failures = 0 then Printf.printf "CELLS: 32 passed\n%!"
+  if !failures = 0 then Printf.printf "CELLS: 33 passed\n%!"
   else (
     Printf.printf "CELLS: %d failed\n%!" !failures;
     exit 1)

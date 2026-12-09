@@ -99,11 +99,13 @@ let map entries =
 (* A field set that another reader branch claims cannot round-trip as a
    record. The exact two-key tag/value set collides only when the tag is a
    string, because a non-string tag stays a record under C4. The one-key tag
-   set is the unit-form field set. The three shape names in any other order
-   read back in shape order. *)
+   set collides only through the exact unit object, whose value is the string
+   UNIT: any other one-member tag object stays a record (specs/value_forms.qnt
+   line 218 and specs/boundary.qnt lines 458 to 464). The three shape names in
+   any other order read back in shape order. *)
 let colliding_field_set fields =
   match fields with
-  | [ ("tag", _) ] -> true
+  | [ ("tag", String "UNIT") ] -> true
   | [ ("tag", value); ("value", _) ] | [ ("value", _); ("tag", value) ] -> (
       match value with String _ -> true | _ -> false)
   | [ ("s", _); ("e", _); ("c", _) ] -> false

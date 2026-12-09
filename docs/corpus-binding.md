@@ -162,7 +162,7 @@ it. The instrument prints that row across two lines.
 | `class10-variant-tag.itf.json` | bound-refusal | refuse | refused | - | bare-number | 10 | `states/0/v/tag` |
 | `class13-int-for-record.itf.json` | excluded-refusal | refuse | ok | ok/ok | - | - | `-` |
 | `class13-list-element.itf.json` | excluded-refusal | refuse | ok | ok/ok | - | - | `-` |
-| `class13-variant-position.itf.json` | excluded-refusal | refuse | refused | - | ambiguous-record-shape | - | `states/0/v` |
+| `class13-variant-position.itf.json` | excluded-refusal | refuse | ok | ok/ok | - | - | `-` |
 | `class9-record-hash.itf.json` | bound-refusal | refuse | refused | - | record-hash-field | 9 | `states/0/r` |
 | `class9-two-hash.itf.json` | bound-refusal | refuse | refused | - | hash-multiple | 9 | `states/0/count` |
 | `class9-unknown-hash.itf.json` | bound-refusal | refuse | refused | - | hash-unknown | 9 | `states/0/count` |
@@ -285,12 +285,17 @@ CORPUS RESULT: pass
 
 ### The agreement with itf-janet
 
-The two libraries agree on 142 of the 143 fixture verdicts. One row differs.
-The difference has a named cause. It is not silent.
-
-| fixture | itf-janet | itf-ocaml | cause |
-|---|---|---|---|
-| `class13-variant-position` | accept | refused, `ambiguous-record-shape` | The exact two-key `tag`/`value` set is a variant claim. The family rule refuses the variant-claim member set as `ambiguous record shape`. itf-janet keeps it as a record (deviation ledger entry 7). |
+The two libraries agree on every fixture verdict: 143 of 143. The one row that
+differed in 0.2.0, `class13-variant-position`, carries a one-member tag object
+whose value is the string `Red`. The 0.2.1 record rule reads that object as a
+record, which is the reading itf-janet takes and the reading the family
+specification gives (`specs/value_forms.qnt` line 218 and `specs/boundary.qnt`
+lines 458 to 464). `reader_refusals.qnt` and `boundary.qnt` still refuse the
+exact two-key `tag`/`value` pair with a string tag and the exact
+`{"tag":"UNIT"}` object as `ambiguous record shape`; the corpus carries the
+first as `collision-record` and the second as `collision-unit`, and the library
+accepts both there because both readings resolve before the record rule
+(variant and unit).
 
 The path tokens also differ on two bound rows. `class10-map` reports
 `states/0/m/0` here and `states/0/m` in itf-janet. The library reports the
@@ -311,7 +316,7 @@ identical.
 
 | write verdict | rows |
 |---|---|
-| `ok`, round trip `ok` | 107 |
+| `ok`, round trip `ok` | 108 |
 | refused, `non-canonical-integer-text` | 3 |
 | other | 0 |
 

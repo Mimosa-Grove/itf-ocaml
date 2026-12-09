@@ -46,8 +46,8 @@ val map : t list list -> (t, error) result
    starting with # are refused, so no record can carry a member name that a
    trace reader would reject. A field set that another reader branch claims is
    refused as [Ambiguous_record_shape], with the field names in [text]: the
-   exact tag/value pair when the tag is a string, the one-key tag set and the
-   s/e/c set in any order other than shape order. *)
+   exact tag/value pair when the tag is a string, the exact `{"tag":"UNIT"}`
+   object and the s/e/c set in any order other than shape order. *)
 val record : (string * t) list -> (t, error) result
 
 (* The reader's construction path. It applies the same refusals as [record]:

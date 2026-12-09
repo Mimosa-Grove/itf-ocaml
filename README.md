@@ -172,8 +172,9 @@ the `[-][0-9]+` grammar. `Value.string` refuses text that is not valid UTF-8.
 `Value.map` refuses an entry that is not a pair. `Value.record` refuses a
 duplicate field name, a field name that starts with `#` and a field set that
 another reader branch claims. The claimed sets are the exact `tag`/`value`
-pair when the tag is a string and the one-key `tag` set. The other claimed set
-is the `s`/`e`/`c` set in any order other than shape order.
+pair when the tag is a string, the exact `{"tag":"UNIT"}` object and the
+`s`/`e`/`c` set in any order other than shape order. A one-member tag object
+whose value is anything else stays a record.
 
 `Value.record` reports `Ambiguous_record_shape` and carries the field names. An
 `s`/`e`/`c` record in shape order is constructible. `Value.record_read`, the

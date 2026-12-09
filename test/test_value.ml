@@ -219,6 +219,8 @@ let record_read_validation () =
       ("plain", [ ("b", Value.unit); ("a", Value.bool true) ]);
       ( "non-string tag",
         [ ("tag", Value.bool true); ("value", Value.bool false) ] );
+      ("tag alone", [ ("tag", string "x") ]);
+      ("tag alone non-string", [ ("tag", Value.bool true) ]);
       ("shape order", [ ("s", s); ("e", e); ("c", Value.list []) ]);
     ]
   in
@@ -274,8 +276,8 @@ let record_shape_collisions () =
       [ ("tag", ok "tag" (Value.string "x")); ("value", Value.bool true) ]
   in
   require_string "tag/value fields" "tag,value" text;
-  let text = error_of "tag alone" [ ("tag", Value.bool true) ] in
-  require_string "tag alone fields" "tag" text;
+  let text = error_of "tag UNIT" [ ("tag", ok "tag" (Value.string "UNIT")) ] in
+  require_string "tag UNIT fields" "tag" text;
   let text =
     error_of "misordered shape"
       [
@@ -285,7 +287,7 @@ let record_shape_collisions () =
       ]
   in
   require_string "misordered fields" "c,s,e" text;
-  "tag/value, tag alone and a misordered s,e,c refused at construction"
+  "tag/value, the tag UNIT set and a misordered s,e,c refused at construction"
 
 let record_shape_preserved () =
   let s = ok "s" (Value.bigint_of_text "1") in
@@ -330,6 +332,8 @@ let record_round_trip_identity () =
         ("c", Value.list []);
         ("d", Value.bool true);
       ];
+      [ ("tag", Value.bool true) ];
+      [ ("tag", ok "tag" (Value.string "x")) ];
     ]
   in
   List.iter

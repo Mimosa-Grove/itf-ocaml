@@ -57,8 +57,6 @@ let refusal_table :
   add "class10-set" Reader.Set_shape (Some 10) (Path "states/0/s");
   add "class10-tup" Reader.Tuple_shape (Some 10) (Path "states/0/t");
   add "class10-variant-tag" Reader.Bare_number (Some 10) (Path "states/0/v/tag");
-  add "class13-variant-position" Reader.Ambiguous_record_shape None
-    (Path "states/0/v");
   add "class9-record-hash" Reader.Record_hash_field (Some 9) (Path "states/0/r");
   add "class9-two-hash" Reader.Hash_multiple (Some 9) (Path "states/0/count");
   add "class9-unknown-hash" Reader.Hash_unknown (Some 9) (Path "states/0/count");
